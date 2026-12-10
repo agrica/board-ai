@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatCompact, formatNumber, formatPercent, isIsoDate, SERIES_COLORS, STATUS_DOT } from './status';
+import { formatCompact, formatDuration, formatNumber, formatPercent, isIsoDate, markColor, SERIES_COLORS, STATUS_DOT } from './status';
 
 const NNBSP = '\u{202f}';
 const NBSP = '\u{a0}';
@@ -22,5 +22,15 @@ describe('status helpers', () => {
   it('maps every status to a dot and draws series from theme tokens', () => {
     expect(Object.keys(STATUS_DOT).toSorted()).toEqual(['error', 'info', 'ok', 'unknown', 'warning']);
     expect(SERIES_COLORS[0]).toBe('var(--color-data-categorical-blue)');
+  });
+
+  it('formats a coarse duration', () => {
+    expect([-5, 42, 60, 3599, 3600, 86_399, 86_400 * 3].map(formatDuration)).toEqual(['0 s', '42 s', '1 min', '59 min', '1 h', '23 h', '3 j']);
+  });
+
+  it('maps a mark color to the palette or a status token', () => {
+    expect(markColor(undefined)).toBe(SERIES_COLORS[0]);
+    expect(markColor(11)).toBe(SERIES_COLORS[1]);
+    expect(markColor('warning')).toBe('var(--color-text-warning)');
   });
 });

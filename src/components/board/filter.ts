@@ -1,0 +1,130 @@
+import type { CardT } from '@/lib/board/schema';
+
+/**
+ * Filtering reads card content structurally rather than per type: content types keep being added
+ * and a filter that ignored a new type would hide its problems from the "Problèmes" view.
+ */
+
+export type Only = 'all' | 'issues';
+export type Filter = { only: Only; q: string };
+
+const BAD = new Set(['warning', 'warn', 'error', 'critical', 'fatal']);
+
+type Bag = Record<string, unknown>;
+const isBag = (value: unknown): value is Bag => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isBad = (value: unknown) => typeof value === 'string' && BAD.has(value.toLowerCase());
+const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+
+/** Thresholds are steps ({ at, status }), the one shape the schema and the sources writer produce; the last step reached decides. */
+function crossesThreshold(item: Bag): boolean {
+  const value = num(item.value);
+  if (value === undefined || !Array.isArray(item.thresholds)) return false;
+  const reached = item.thresholds
+    .filter(isBag)
+    .map((step) => ({ at: num(step.at), status: step.status }))
+    .filter((step): step is { at: number; status: unknown } => step.at !== undefined)
+    .toSorted((a, b) => a.at - b.at)
+    .filter((step) => value >= step.at)
+    .at(-1);
+  return reached !== undefined && isBad(reached.status);
+}
+
+function elementIsProblem(element: unknown): boolean {
+  if (!isBag(element)) return false;
+  return isBad(element.status) || isBad(element.tone) || isBad(element.level) || crossesThreshold(element);
+}
+
+function tableHasProblem(content: Bag): boolean {
+  if (!Array.isArray(content.columns) || !Array.isArray(content.rows)) return false;
+  const keys = content.columns.filter((col) => isBag(col) && col.format === 'status' && typeof col.key === 'string').map((col) => (col as Bag).key as string);
+  return keys.length > 0 && content.rows.some((row) => isBag(row) && keys.some((key) => isBad(row[key])));
+}
+
+/** Kanban-like content: an item sitting in a column flagged warning or error (e.g. "Bloqué"). */
+function columnHasProblem(content: Bag): boolean {
+  if (!Array.isArray(content.columns) || !Array.isArray(content.items)) return false;
+  const bad = new Set(content.columns.filter((col) => isBag(col) && isBad(col.status)).map((col) => (col as Bag).id));
+  return bad.size > 0 && content.items.some((item) => isBag(item) && bad.has(item.column));
+}
+
+/**
+ * When the card turns stale, in epoch milliseconds; undefined when it has no staleAfter or an unreadable updatedAt.
+ * Shared by the card's "Périmé" mark and the filters, so a card that shows as stale also counts as a problem.
+ */
+export function staleAt(card: Pick<CardT, 'updatedAt' | 'staleAfter'>): number | undefined {
+  const updated = Date.parse(card.updatedAt);
+  return card.staleAfter === undefined || Number.isNaN(updated) ? undefined : updated + card.staleAfter * 1000;
+}
+
+/** setTimeout overflows past 2^31-1 ms (about 24.8 days), shorter than the 30-day maximum staleAfter. */
+export const MAX_TIMER_MS = 2_147_483_647;
+
+export function isStale(card: Pick<CardT, 'updatedAt' | 'staleAfter'>, now: number): boolean {
+  const at = staleAt(card);
+  return at !== undefined && now > at;
+}
+
+/**
+ * A card needs attention when its tone, its own status or any of its entries says warning or error,
+ * or, given the current time, when its data has gone stale. Without `now` staleness is not judged:
+ * the server render has no clock the client would agree with.
+ */
+export function isProblem(card: CardT, now?: number): boolean {
+  if (isBad(card.tone)) return true;
+  if (now !== undefined && isStale(card, now)) return true;
+  const content: unknown = card.content;
+  if (!isBag(content)) return false;
+  if (elementIsProblem(content) || tableHasProblem(content) || columnHasProblem(content)) return true;
+  return ['items', 'events', 'lines'].some((field) => {
+    const list = content[field];
+    return Array.isArray(list) && list.some(elementIsProblem);
+  });
+}
+
+/** Fields that hold identifiers, enums or URLs: matching them would surface cards for words nobody reads. */
+const NOT_TEXT = new Set(['type', 'href', 'format', 'align', 'key', 'kind', 'status', 'tone', 'level', 'language', 'density', 'direction', 'sentiment', 'updatedAt', 'x']);
+const MAX_DEPTH = 4;
+
+function collect(value: unknown, out: string[], depth: number): void {
+  if (typeof value === 'string') out.push(value);
+  else if (typeof value === 'number') out.push(String(value));
+  else if (depth >= MAX_DEPTH) return;
+  else if (Array.isArray(value)) for (const v of value) collect(v, out, depth + 1);
+  else if (isBag(value)) for (const [k, v] of Object.entries(value)) if (!NOT_TEXT.has(k)) collect(v, out, depth + 1);
+}
+
+/** Case- and accent-insensitive, so "etat" finds "État". */
+export function normalize(text: string): string {
+  return text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+}
+
+export function cardText(card: CardT): string {
+  const out = [card.title, card.subtitle ?? '', card.source ?? ''];
+  collect(card.content, out, 0);
+  return normalize(out.join('\n'));
+}
+
+export function matches(card: CardT, filter: Filter, now?: number): boolean {
+  if (filter.only === 'issues' && !isProblem(card, now)) return false;
+  const words = normalize(filter.q).split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text = cardText(card);
+  return words.every((word) => text.includes(word));
+}
+
+export const isFiltering = (filter: Filter) => filter.only === 'issues' || filter.q.trim() !== '';
+
+export function readFilter(params: { only?: string | null; q?: string | null }): Filter {
+  return { only: params.only === 'issues' ? 'issues' : 'all', q: params.q ?? '' };
+}
+
+/** Writes the filter into a query string, leaving every other parameter (wall, cycle...) as it was. */
+export function writeFilter(search: string, filter: Filter): string {
+  const params = new URLSearchParams(search);
+  if (filter.only === 'issues') params.set('only', 'issues');
+  else params.delete('only');
+  if (filter.q) params.set('q', filter.q);
+  else params.delete('q');
+  const query = params.toString();
+  return query ? `?${query}` : '';
+}

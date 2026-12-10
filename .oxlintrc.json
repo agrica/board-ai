@@ -41,6 +41,14 @@
       }
     ]
   },
+  "overrides": [
+    {
+      "files": ["e2e/**"],
+      "rules": {
+        "eslint/no-empty-pattern": "off"
+      }
+    }
+  ],
   "ignorePatterns": [
     ".next/**",
     "node_modules/**",

@@ -21,6 +21,8 @@ await cp('.next/standalone', out, { recursive: true, verbatimSymlinks: true });
 // by default); server.js serves them itself once they are copied next to it.
 await cp('.next/static', path.join(out, '.next/static'), { recursive: true });
 if (existsSync('public')) await cp('public', path.join(out, 'public'), { recursive: true });
+// The board CLI (git hooks, scripted writes) has no dependencies: it runs from the release as is.
+await cp('scripts/board.mjs', path.join(out, 'board.mjs'));
 // Never ship local state or tooling folders, even if the build traced them. Keep this list in
 // sync with outputFileTracingExcludes in next.config.ts: that one stops tracing, this one is the
 // safety net if a future Next.js copies a folder anyway.
@@ -34,6 +36,10 @@ await writeFile(
 // reachable from the network. Environment:
 //   PORT              port to listen on (default 3333)
 //   BOARD_DATA_DIR    folder of the board JSON files (default ./data/boards)
+//   BOARD_HISTORY_DB  SQLite file of saved board versions (default ./data/history.sqlite in the
+//                     working folder, whatever BOARD_DATA_DIR says)
+//   BOARD_SOURCES     live sources config (default ./data/sources.json in the working folder,
+//                     whatever BOARD_DATA_DIR says; absent = feature off)
 //   BOARD_PUBLIC_URL  base URL the MCP tools hand out for a board, when it is reached through
 //                     another address than http://127.0.0.1:<PORT> (a tunnel, a proxy)
 process.env.HOSTNAME = '127.0.0.1';
@@ -51,10 +57,13 @@ Requires Node.js ${nodeMin}.
 
 Board:      http://127.0.0.1:3333
 MCP server: http://127.0.0.1:3333/api/mcp   (claude mcp add --transport http board http://127.0.0.1:3333/api/mcp)
+CLI:        node board.mjs help   (writes to a running board; git hooks: node board.mjs hook install)
 
 Environment variables:
   PORT              port to listen on (default 3333; the URLs above follow it)
   BOARD_DATA_DIR    where boards are stored, one JSON file each (default ./data/boards)
+  BOARD_HISTORY_DB  saved versions of each board, SQLite (default ./data/history.sqlite in the working folder)
+  BOARD_SOURCES     live sources config (default ./data/sources.json in the working folder; absent = feature off)
   BOARD_PUBLIC_URL  board URL returned by the MCP tools (default http://127.0.0.1:<PORT>)
 `,
 );

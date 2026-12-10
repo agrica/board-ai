@@ -1,0 +1,8 @@
+/*
+ * Wall mode hides an idle pointer (useIdleCursor). !important and the universal selector are needed because
+ * components that set their own cursor (buttons, links, hoverable rows) would otherwise show it again.
+ */
+[data-idle-cursor],
+[data-idle-cursor] * {
+  cursor: none !important;
+}

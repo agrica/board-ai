@@ -40,7 +40,7 @@ export function HomeView({ initial }: { initial: BoardSummary[] }) {
           <VStack gap={4}>
             <EmptyState
               title="Aucun board pour l'instant"
-              description="Demandez à Claude d'afficher quelque chose sur le board : il le crée avec board_configure et board_put_cards."
+              description="Demandez à Claude d'afficher quelque chose sur le board : il le crée avec l'outil MCP board_apply."
             />
             <Text type="supporting" color="secondary">
               Serveur MCP (Streamable HTTP), déjà déclaré dans .mcp.json :

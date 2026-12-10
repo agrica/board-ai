@@ -38,6 +38,30 @@ export const SERIES_COLORS = ['blue', 'orange', 'purple', 'green', 'pink', 'cyan
   (c) => `var(--color-data-categorical-${c})`,
 );
 
+/** Status colors for drawn marks (gauges, figures), from the theme's semantic text colors. */
+export const STATUS_COLOR: Record<StatusT, string> = {
+  ok: 'var(--color-text-success)',
+  warning: 'var(--color-text-warning)',
+  error: 'var(--color-text-error)',
+  info: 'var(--color-text-info)',
+  unknown: 'var(--color-text-secondary)',
+};
+
+/** A drawn mark's color: a series palette index or a status, so a figure follows the theme in light and dark. */
+export function markColor(color: number | StatusT | undefined): string {
+  if (color === undefined) return SERIES_COLORS[0]!;
+  return typeof color === 'number' ? SERIES_COLORS[color % SERIES_COLORS.length]! : STATUS_COLOR[color];
+}
+
+/** "12 s", "5 min", "3 h", "2 j": a coarse age, enough to say how stale a card is. */
+export function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86_400) return `${Math.floor(s / 3600)} h`;
+  return `${Math.floor(s / 86_400)} j`;
+}
+
 export const HEIGHT = { sm: 180, md: 260, lg: 380 } as const;
 export const SCROLL_HEIGHT = { sm: 220, md: 340, lg: 520 } as const;
 

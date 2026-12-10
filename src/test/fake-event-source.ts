@@ -21,6 +21,18 @@ export class FakeEventSource extends EventTarget {
     this.dispatchEvent(data === undefined ? new Event(type) : new MessageEvent(type, { data: JSON.stringify(data) }));
   }
 
+  /** The connection succeeded. */
+  open() {
+    this.readyState = FakeEventSource.OPEN;
+    this.emit('open');
+  }
+
+  /** The browser gave up on the stream for good (non-200 or wrong content type). */
+  fail() {
+    this.readyState = FakeEventSource.CLOSED;
+    this.emit('error');
+  }
+
   close() {
     this.closed = true;
     this.readyState = FakeEventSource.CLOSED;
@@ -35,5 +47,10 @@ export class FakeEventSource extends EventTarget {
     const source = FakeEventSource.instances.at(-1);
     if (!source) throw new Error('no EventSource was opened');
     return source;
+  }
+
+  /** Streams opened and not closed yet: a component should hold at most one. */
+  static openCount(): number {
+    return FakeEventSource.instances.filter((source) => !source.closed).length;
   }
 }

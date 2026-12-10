@@ -26,6 +26,9 @@ jobs:
         include:
           - os: ubuntu-latest
             node: '26'
+          # The minimum in package.json engines: node:sqlite and the Windows paths are what it risks.
+          - os: windows-latest
+            node: '22.13'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,11 +73,38 @@ jobs:
         shell: bash
         run: bash scripts/smoke.sh release/board-ai-ci
 
+  e2e:
+    name: E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The browser build matches the installed @playwright/test; --with-deps adds its system libraries.
+      - run: pnpm exec playwright install --with-deps chromium
+      # playwright.config.ts builds the app and serves the standalone bundle on 127.0.0.1:3399.
+      - run: pnpm test:e2e
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+
   # Branch protection requires only this job: matrix legs can be renamed or added without
   # touching the repo settings, and a skipped or cancelled leg cannot pass for green.
   ci-ok:
     name: CI OK
-    needs: [test, build]
+    needs: [test, build, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2

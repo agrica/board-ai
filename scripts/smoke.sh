@@ -12,7 +12,7 @@ tmp="$(mktemp -d)"
 log="$tmp/server.log"
 
 # A fresh data dir so the test never reads or writes a developer's boards.
-(cd "$dir" && BOARD_DATA_DIR="$tmp/boards" PORT="$port" exec node start.mjs) >"$log" 2>&1 &
+(cd "$dir" && BOARD_DATA_DIR="$tmp/boards" BOARD_HISTORY_DB="$tmp/history.sqlite" PORT="$port" exec node start.mjs) >"$log" 2>&1 &
 server=$!
 
 fail() {

@@ -1,0 +1,578 @@
+#!/usr/bin/env node
+/**
+ * board: command-line access to a running board-ai server, for scripts and git hooks.
+ *
+ * It speaks MCP (JSON-RPC over Streamable HTTP) to /api/mcp, so it goes through the same tools,
+ * validation and live updates as an agent. No dependencies: Node >= 22 only.
+ */
+import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { chmod, lstat, readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** The revision this client speaks; the server answers with the one it settled on. */
+export const PROTOCOL_VERSION = '2025-11-25';
+export const HOOKS = ['post-commit', 'post-merge', 'post-checkout'];
+export const MARK_START = '# >>> board-ai >>>';
+export const MARK_END = '# <<< board-ai <<<';
+const ENVELOPE = new Set(['title', 'subtitle', 'section', 'span', 'size', 'tone', 'source', 'staleAfter']);
+const NUMERIC = new Set(['span', 'staleAfter']);
+const SHELLS = /^#!\s*(\/usr\/bin\/env\s+)?(\/(usr\/)?bin\/)?(sh|bash|dash|zsh|ksh)\b/;
+/** Same rule as ID_PATTERN in src/lib/board/schema.ts: the board name ends up inside a hook script. */
+const BOARD_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export const USAGE = `Usage: board <command> [options]
+
+  get <board> [--full] [--cards a,b]          Read a board (summary by default)
+  put <board> <cards.json|->                  Add or replace cards (one card, an array, or {"cards": [...]})
+  patch <board> <card> [field=text] [field:=json] [--content-json '{...}']
+                                              Update fields of one card (envelope fields: ${[...ENVELOPE].join(', ')};
+                                              any other field goes into the content)
+  append <board> <card> <path> <json> [--keep N]
+                                              Append values to a content array (rows, lines, sparkline...)
+  apply <board> <board.json|-> [--prune]      Settings and cards in one atomic write
+  hook install|uninstall [--board repo] [--dir .] [--allow-worktree-hooks]
+                                              Git hooks that keep a board of the repository up to date
+                                              (a core.hooksPath inside the work tree needs --allow-worktree-hooks)
+  git-refresh [--board repo] [--dir .]        What the hooks run: branch, status and recent commits
+
+Write commands accept --expected-version N. The server is BOARD_PUBLIC_URL, or http://127.0.0.1:$PORT (default 3333).`;
+
+/** An error whose message is meant for the user as is; code is the process exit code. */
+export class CliError extends Error {
+  constructor(message, code = 1) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export function baseUrl(env = process.env) {
+  // An empty variable (as a hook environment may carry) counts as unset.
+  return (env.BOARD_PUBLIC_URL || `http://127.0.0.1:${env.PORT || 3333}`).replace(/\/$/, '');
+}
+
+/** Messages carried by an SSE-framed response: each event's data lines joined, parsed as JSON. */
+export function parseSse(text) {
+  const messages = [];
+  for (const event of text.split(/\r?\n\r?\n/)) {
+    const data = event
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).replace(/^ /, ''))
+      .join('\n');
+    if (data) messages.push(JSON.parse(data));
+  }
+  return messages;
+}
+
+/**
+ * A minimal MCP client: initialize once, then tools/call. Handles both response framings the
+ * Streamable HTTP transport allows (a JSON body or an SSE stream).
+ */
+export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000 }) {
+  let session;
+  let protocol;
+  let nextId = 1;
+  let ready;
+
+  async function post(message) {
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+    if (session) headers['mcp-session-id'] = session;
+    if (protocol) headers['mcp-protocol-version'] = protocol;
+    let response;
+    try {
+      response = await fetch(`${url}/api/mcp`, { method: 'POST', headers, body: JSON.stringify(message), signal: AbortSignal.timeout(timeoutMs) });
+    } catch (error) {
+      throw new CliError(`Cannot reach the board server at ${url} (${error.cause?.code ?? error.cause?.errors?.[0]?.code ?? error.message}). Is it running?`, 3);
+    }
+    session = response.headers.get('mcp-session-id') ?? session;
+    const type = response.headers.get('content-type') ?? '';
+    const text = await response.text();
+    if (message.id === undefined) return undefined; // a notification has no reply
+    let messages;
+    try {
+      messages = type.includes('text/event-stream') ? parseSse(text) : [JSON.parse(text)];
+    } catch {
+      throw new CliError(`The board server answered HTTP ${response.status}: ${text.slice(0, 200)}`);
+    }
+    const reply = messages.flat().find((m) => m && m.id === message.id);
+    if (reply?.error) throw new CliError(`MCP error ${reply.error.code}: ${reply.error.message}`);
+    if (!reply) throw new CliError(`The board server answered HTTP ${response.status} without a reply to ${message.method}.`);
+    return reply.result;
+  }
+
+  async function initialize() {
+    const result = await post({
+      jsonrpc: '2.0',
+      id: nextId++,
+      method: 'initialize',
+      params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'board-cli', version: '1.0.0' } },
+    });
+    protocol = result.protocolVersion;
+    await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  }
+
+  return {
+    /** Calls a tool; a tool error (isError) becomes a CliError carrying the server's text. */
+    async callTool(name, args) {
+      ready ??= initialize();
+      await ready;
+      const result = await post({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } });
+      const text = (result.content ?? [])
+        .filter((c) => c.type === 'text')
+        .map((c) => c.text)
+        .join('\n');
+      if (result.isError) throw new CliError(text || `${name} failed.`);
+      return { text, structured: result.structuredContent };
+    },
+  };
+}
+
+/** Positional arguments and flags; flags in VALUED take the next argument (or --flag=value). */
+const VALUED = new Set(['keep', 'board', 'dir', 'content-json', 'cards', 'expected-version']);
+export function parseArgs(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg.startsWith('--') || arg === '--') {
+      positional.push(arg);
+      continue;
+    }
+    const [name, inline] = arg.slice(2).split(/=(.*)/s);
+    if (VALUED.has(name)) {
+      const value = inline ?? argv[++i];
+      if (value === undefined) throw new CliError(`--${name} needs a value.`, 2);
+      flags[name] = value;
+    } else if (inline !== undefined) {
+      throw new CliError(`--${name} takes no value.`, 2);
+    } else {
+      flags[name] = true;
+    }
+  }
+  return { positional, flags };
+}
+
+function json(text, what) {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new CliError(`${what} is not valid JSON: ${error.message}`, 2);
+  }
+}
+
+function int(value, flag) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) throw new CliError(`--${flag} must be a whole number (got "${value}").`, 2);
+  return n;
+}
+
+/** field=text sets a string, field:=json a JSON value; envelope fields go to the card, the rest to its content. */
+export function parseAssignments(items) {
+  const patch = {};
+  const content = {};
+  for (const item of items) {
+    const match = /^([A-Za-z][A-Za-z0-9]*)(:?=)(.*)$/s.exec(item);
+    if (!match) throw new CliError(`Expected field=text or field:=json, got "${item}".`, 2);
+    const [, key, op, raw] = match;
+    let value = op === ':=' ? json(raw, `The value of ${key}`) : raw;
+    if (op === '=' && NUMERIC.has(key)) value = Number.isFinite(Number(raw)) && raw.trim() !== '' ? Number(raw) : raw;
+    if (ENVELOPE.has(key)) patch[key] = value;
+    else content[key] = value;
+  }
+  return { patch, content };
+}
+
+function need(positional, count, usage) {
+  if (positional.length < count) throw new CliError(`Usage: board ${usage}`, 2);
+}
+
+function versionOpt(flags) {
+  return flags['expected-version'] === undefined ? {} : { expectedVersion: int(flags['expected-version'], 'expected-version') };
+}
+
+async function readInput(source, io) {
+  if (source === '-') return io.stdin();
+  try {
+    return await readFile(path.resolve(io.cwd, source), 'utf8');
+  } catch (error) {
+    throw new CliError(`Cannot read ${source}: ${error.code ?? error.message}`, 2);
+  }
+}
+
+/** First line of a tool result; the rest is compact JSON shown only by get. */
+const headline = (text) => text.split('\n')[0];
+
+// ---------- git ----------
+
+/** Runs git with fixed arguments and no shell: nothing from the command line reaches a shell. */
+export function runGit(args, cwd) {
+  return new Promise((resolve, reject) => {
+    execFile('git', args, { cwd, windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) reject(new CliError(`git ${args[0]} failed: ${(stderr || error.message).trim()}`));
+      else resolve(stdout);
+    });
+  });
+}
+
+const STATE = { M: 'Modifié', T: 'Modifié', A: 'Ajouté', D: 'Supprimé', R: 'Renommé', C: 'Copié' };
+
+/** Parses `git status --porcelain=v2 --branch -z`, the format git keeps stable for scripts. */
+export function parseStatus(out) {
+  const status = { branch: '', upstream: undefined, ahead: 0, behind: 0, files: [] };
+  const tokens = out.split('\0');
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.startsWith('# branch.head ')) status.branch = t.slice(14);
+    else if (t.startsWith('# branch.oid ')) status.oid = t.slice(13);
+    else if (t.startsWith('# branch.upstream ')) status.upstream = t.slice(18);
+    else if (t.startsWith('# branch.ab ')) {
+      const [, ahead, behind] = /\+(\d+) -(\d+)/.exec(t) ?? [];
+      status.ahead = Number(ahead ?? 0);
+      status.behind = Number(behind ?? 0);
+    } else if (t.startsWith('1 ') || t.startsWith('2 ')) {
+      const fields = t.split(' ');
+      const xy = fields[1];
+      const file = fields.slice(t.startsWith('1 ') ? 8 : 9).join(' ');
+      if (t.startsWith('2 ')) i++; // the original path of a rename follows in its own token
+      const code = xy[0] !== '.' ? xy[0] : xy[1];
+      status.files.push({ path: file, state: STATE[code] ?? 'Modifié', staged: xy[0] !== '.' });
+    } else if (t.startsWith('u ')) {
+      status.files.push({ path: t.split(' ').slice(10).join(' '), state: 'Conflit', staged: false });
+    } else if (t.startsWith('? ')) {
+      status.files.push({ path: t.slice(2), state: 'Non suivi', staged: false });
+    }
+  }
+  return status;
+}
+
+export async function gitSnapshot(dir, git = runGit) {
+  const top = (await git(['rev-parse', '--show-toplevel'], dir)).trim();
+  const status = parseStatus(await git(['status', '--porcelain=v2', '--branch', '-z'], top));
+  // A repository without commits has no log yet.
+  const log = await git(['log', '-n', '10', '--format=%h%x1f%s%x1f%an%x1f%cI'], top).catch(() => '');
+  const commits = log
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [hash, subject, author, date] = line.split('\x1f');
+      return { hash, subject, author, date };
+    });
+  return { name: path.basename(top), top, ...status, commits };
+}
+
+const FILE_STATUS = { Conflit: 'error', 'Non suivi': 'info' };
+const MAX_FILES = 200;
+const SOURCE = 'git (hook board-ai)';
+
+/** The three cards a repository board shows. Card text is French, like the rest of the page. */
+export function gitCards(snap) {
+  const detached = snap.branch === '(detached)';
+  const branch = detached ? `détachée (${(snap.oid ?? '').slice(0, 7)})` : snap.branch;
+  const conflicts = snap.files.some((f) => f.state === 'Conflit');
+  const shown = snap.files.length > MAX_FILES ? snap.files.slice(0, MAX_FILES - 1) : snap.files;
+  const items = shown.map((f) => ({ label: f.path.slice(0, 200), status: FILE_STATUS[f.state] ?? 'warning', detail: f.staged ? `${f.state} (indexé)` : f.state }));
+  if (shown.length < snap.files.length) items.push({ label: `… et ${snap.files.length - shown.length} autres fichiers`, status: 'info' });
+  return [
+    {
+      id: 'git-branch',
+      title: 'Branche',
+      span: 4,
+      source: SOURCE,
+      content: {
+        type: 'kpi',
+        value: branch,
+        caption: snap.upstream ? `${snap.ahead} en avance · ${snap.behind} en retard sur ${snap.upstream}` : 'Aucune branche distante suivie',
+        status: detached || snap.behind ? 'warning' : 'ok',
+      },
+    },
+    {
+      id: 'git-status',
+      title: 'Modifications en cours',
+      span: 8,
+      tone: conflicts ? 'error' : snap.files.length ? 'warning' : 'success',
+      source: SOURCE,
+      content: { type: 'status', items: items.length ? items : [{ label: 'Rien à valider, arbre de travail propre', status: 'ok' }] },
+    },
+    {
+      id: 'git-commits',
+      title: 'Derniers commits',
+      span: 12,
+      source: SOURCE,
+      content: {
+        type: 'table',
+        columns: [
+          { key: 'hash', header: 'Commit' },
+          { key: 'subject', header: 'Message' },
+          { key: 'author', header: 'Auteur' },
+          { key: 'date', header: 'Date', format: 'date' },
+        ],
+        rows: snap.commits.map((c) => ({ hash: c.hash, subject: (c.subject ?? '').slice(0, 2000), author: c.author ?? '', date: c.date ?? '' })),
+      },
+    },
+  ];
+}
+
+// ---------- hooks ----------
+
+const sh = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+const slash = (p) => p.split(path.sep).join('/');
+// A line break in a comment would end it, and sh would run the rest as a command.
+const oneLine = (s) => String(s).replace(/[\r\n]+/g, ' ');
+
+export function hookBlock({ board, top, node = process.execPath, cli = fileURLToPath(import.meta.url) }) {
+  // Absolute node path: GUI git clients often run hooks without the user's PATH.
+  return [
+    MARK_START,
+    `# Refreshes the "${oneLine(board)}" board after git changes. Remove with: board hook uninstall --dir ${oneLine(sh(slash(top)))}`,
+    `${sh(slash(node))} ${sh(slash(cli))} git-refresh --board ${sh(board)} --dir ${sh(slash(top))} >/dev/null 2>&1 || true`,
+    MARK_END,
+  ].join('\n');
+}
+
+function stripBlock(text) {
+  const start = text.indexOf(MARK_START);
+  const end = text.indexOf(MARK_END, start);
+  if (start < 0 || end < 0) return null;
+  let after = end + MARK_END.length;
+  if (text[after] === '\r') after++;
+  if (text[after] === '\n') after++;
+  return text.slice(0, start) + text.slice(after);
+}
+
+async function readOptional(file) {
+  try {
+    return await readFile(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+const within = (root, target) => {
+  const rel = path.relative(root, target);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
+
+/**
+ * Finds the hooks folder, refusing one inside the work tree unless allowed: a core.hooksPath
+ * like .githooks is usually committed, and our block holds this machine's absolute paths.
+ */
+async function hooksDir(dir, git, allowWorktree) {
+  const top = (await git(['rev-parse', '--show-toplevel'], dir)).trim();
+  // --git-path follows core.hooksPath and worktrees, unlike a hard-coded .git/hooks.
+  const hooks = path.resolve(top, (await git(['rev-parse', '--git-path', 'hooks'], top)).trim());
+  const gitDir = path.resolve(top, (await git(['rev-parse', '--git-common-dir'], top)).trim());
+  if (!allowWorktree && within(top, hooks) && !within(gitDir, hooks)) {
+    throw new CliError(`The hooks folder ${slash(hooks)} (core.hooksPath) is inside the work tree, where it may be committed along with this machine's paths. Pass --allow-worktree-hooks to use it anyway.`);
+  }
+  return { top, hooks };
+}
+
+/** A symbolic link is never written through: it may point at a tracked or shared file. */
+async function isLink(file) {
+  try {
+    return (await lstat(file)).isSymbolicLink();
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/**
+ * Installs the board block in each hook. A hook of ours is updated; a foreign shell hook gets the
+ * block inserted after its shebang (so a final `exit` in it cannot skip ours, and ours never
+ * exits); any other hook is left untouched and reported.
+ */
+export async function installHooks({ dir, board, git = runGit, node, cli, allowWorktree = false }) {
+  if (!BOARD_ID.test(board)) throw new CliError(`Invalid board "${oneLine(board)}": use 1-64 lowercase letters, digits, "-" or "_", starting with a letter or digit.`, 2);
+  const { top, hooks } = await hooksDir(dir, git, allowWorktree);
+  const block = hookBlock({ board, top, node, cli });
+  const report = [];
+  const refused = [];
+  for (const name of HOOKS) {
+    const file = path.join(hooks, name);
+    if (await isLink(file)) {
+      refused.push(`${name}: left untouched, it is a symbolic link; call the CLI from its target yourself:\n  ${block.split('\n')[2]}`);
+      continue;
+    }
+    const existing = await readOptional(file);
+    let next;
+    if (existing === null) {
+      next = `#!/bin/sh\n${block}\nexit 0\n`;
+      report.push(`${name}: installed`);
+    } else if (existing.includes(MARK_START)) {
+      const stripped = stripBlock(existing);
+      const [shebang, ...rest] = stripped.split('\n');
+      next = [shebang, block, ...rest].join('\n');
+      report.push(`${name}: updated`);
+    } else if (SHELLS.test(existing)) {
+      const [shebang, ...rest] = existing.split('\n');
+      next = [shebang, block, ...rest].join('\n');
+      report.push(`${name}: added to the existing hook`);
+    } else {
+      refused.push(`${name}: left untouched, it is not a shell script; call the CLI from it yourself:\n  ${block.split('\n')[2]}`);
+      continue;
+    }
+    await writeFile(file, next, 'utf8');
+    await chmod(file, 0o755);
+  }
+  return { top, hooks, report, refused };
+}
+
+/** Removes the board block; a hook that held nothing else is deleted. */
+export async function uninstallHooks({ dir, git = runGit, allowWorktree = false }) {
+  const { hooks } = await hooksDir(dir, git, allowWorktree);
+  const report = [];
+  for (const name of HOOKS) {
+    const file = path.join(hooks, name);
+    if (await isLink(file)) continue;
+    const existing = await readOptional(file);
+    const stripped = existing === null ? null : stripBlock(existing);
+    if (stripped === null) continue;
+    if (/^#![^\n]*\n?(exit 0\s*)?$/.test(stripped.trim() + '\n')) {
+      await rm(file, { force: true });
+      report.push(`${name}: removed`);
+    } else {
+      await writeFile(file, stripped, 'utf8');
+      report.push(`${name}: board block removed, the rest of the hook kept`);
+    }
+  }
+  return { hooks, report };
+}
+
+// ---------- commands ----------
+
+async function command({ positional, flags }, io) {
+  const [name, ...args] = positional;
+  const client = () => io.client ?? createClient({ url: baseUrl(io.env), fetch: io.fetch, timeoutMs: io.timeoutMs });
+  const out = (text) => io.stdout(`${text}\n`);
+  switch (name) {
+    case 'get': {
+      need(args, 1, 'get <board> [--full] [--cards a,b]');
+      const { text } = await client().callTool('board_get', {
+        board: args[0],
+        mode: flags.full ? 'full' : 'summary',
+        ...(typeof flags.cards === 'string' && { cards: flags.cards.split(',').filter(Boolean) }),
+      });
+      const [first, ...rest] = text.split('\n');
+      out(rest.length ? JSON.stringify(JSON.parse(rest.join('\n')), null, 2) : first);
+      return 0;
+    }
+    case 'put': {
+      need(args, 2, 'put <board> <cards.json|->');
+      const data = json(await readInput(args[1], io), args[1]);
+      const cards = Array.isArray(data) ? data : Array.isArray(data?.cards) ? data.cards : [data];
+      out(headline((await client().callTool('board_put_cards', { board: args[0], cards, ...versionOpt(flags) })).text));
+      return 0;
+    }
+    case 'patch': {
+      need(args, 2, 'patch <board> <card> [field=text] [field:=json] [--content-json {...}]');
+      const { patch, content } = parseAssignments(args.slice(2));
+      if (typeof flags['content-json'] === 'string') {
+        const extra = json(flags['content-json'], '--content-json');
+        if (!extra || typeof extra !== 'object' || Array.isArray(extra)) throw new CliError('--content-json must be a JSON object.', 2);
+        Object.assign(content, extra);
+      }
+      if (Object.keys(content).length) patch.content = content;
+      if (!Object.keys(patch).length) throw new CliError('Nothing to change: give field=value pairs or --content-json.', 2);
+      out(headline((await client().callTool('board_patch_cards', { board: args[0], patches: [{ card: args[1], ...patch }], ...versionOpt(flags) })).text));
+      return 0;
+    }
+    case 'append': {
+      need(args, 4, 'append <board> <card> <path> <json> [--keep N]');
+      const parsed = json(args[3], 'The values');
+      const op = { op: 'append', path: args[2], values: Array.isArray(parsed) ? parsed : [parsed] };
+      if (flags.keep !== undefined) op.keep = int(flags.keep, 'keep');
+      out(headline((await client().callTool('board_patch_cards', { board: args[0], patches: [{ card: args[1], ops: [op] }], ...versionOpt(flags) })).text));
+      return 0;
+    }
+    case 'apply': {
+      need(args, 2, 'apply <board> <board.json|-> [--prune]');
+      const data = json(await readInput(args[1], io), args[1]);
+      const input = Array.isArray(data) ? { cards: data } : data;
+      if (!input || typeof input !== 'object' || !Array.isArray(input.cards)) throw new CliError(`${args[1]} must hold {"cards": [...]} (and optional settings) or an array of cards.`, 2);
+      const { board: _ignored, ...rest } = input;
+      out(headline((await client().callTool('board_apply', { ...rest, board: args[0], prune: Boolean(flags.prune), ...versionOpt(flags) })).text));
+      return 0;
+    }
+    case 'git-refresh': {
+      const board = typeof flags.board === 'string' ? flags.board : 'repo';
+      const snap = await gitSnapshot(path.resolve(io.cwd, typeof flags.dir === 'string' ? flags.dir : '.'), io.git);
+      const c = client();
+      const { text } = await c.callTool('board_get', { board });
+      if (text.includes('(version 0)')) await c.callTool('board_configure', { board, title: `Dépôt ${snap.name}`.slice(0, 120) });
+      out(headline((await c.callTool('board_put_cards', { board, cards: gitCards(snap) })).text));
+      return 0;
+    }
+    case 'hook': {
+      const action = args[0];
+      const dir = path.resolve(io.cwd, typeof flags.dir === 'string' ? flags.dir : '.');
+      if (action === 'install') {
+        const board = typeof flags.board === 'string' ? flags.board : 'repo';
+        const result = await installHooks({ dir, board, git: io.git, node: io.node, cli: io.cli, allowWorktree: flags['allow-worktree-hooks'] === true });
+        for (const line of result.report) out(line);
+        for (const line of result.refused) io.stderr(`${line}\n`);
+        return result.refused.length ? 1 : 0;
+      }
+      if (action === 'uninstall') {
+        const result = await uninstallHooks({ dir, git: io.git, allowWorktree: flags['allow-worktree-hooks'] === true });
+        for (const line of result.report) out(line);
+        if (!result.report.length) out('No board-ai hook found.');
+        return 0;
+      }
+      throw new CliError('Usage: board hook install|uninstall [--board repo] [--dir .] [--allow-worktree-hooks]', 2);
+    }
+    case undefined:
+    case 'help':
+      out(USAGE);
+      return 0;
+    default:
+      throw new CliError(`Unknown command "${name}".\n${USAGE}`, 2);
+  }
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Runs one command and returns the exit code. Every side channel is injectable (fetch, git,
+ * streams), so tests drive the real route handler without a server or a terminal.
+ */
+export async function run(argv, overrides = {}) {
+  const io = {
+    fetch: globalThis.fetch,
+    stdout: (text) => process.stdout.write(text),
+    stderr: (text) => process.stderr.write(text),
+    stdin: readStdin,
+    env: process.env,
+    cwd: process.cwd(),
+    git: runGit,
+    ...overrides,
+  };
+  try {
+    return await command(parseArgs(argv), io);
+  } catch (error) {
+    io.stderr(`${error instanceof Error ? error.message : String(error)}\n`);
+    return error instanceof CliError ? error.code : 1;
+  }
+}
+
+function isMain() {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
+  const argv = process.argv.slice(2);
+  // git-refresh runs from hooks: a slow or stopped server must never hold up or fail a git command.
+  const code = await run(argv, argv[0] === 'git-refresh' ? { timeoutMs: 3000 } : {});
+  process.exitCode = argv[0] === 'git-refresh' ? 0 : code;
+}

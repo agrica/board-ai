@@ -19,7 +19,8 @@ export default defineConfig({
     testTimeout: 15_000,
     coverage: {
       provider: 'v8',
-      include: ['src/**/*.{ts,tsx}'],
+      // The CLI lives outside src/ but is tested in-process (src/lib/cli/board.test.ts), so it counts too.
+      include: ['src/**/*.{ts,tsx}', 'scripts/board.mjs'],
       exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/app/**/*.tsx', 'src/app/**/*.css'],
       reporter: ['text', 'lcov', 'json-summary'],
       thresholds: { lines: 90, functions: 90, branches: 80, statements: 90 },

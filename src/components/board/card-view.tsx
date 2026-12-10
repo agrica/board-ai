@@ -13,10 +13,17 @@ import { Table } from '@astryxdesign/core/Table';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { Token } from '@astryxdesign/core/Token';
-import { memo, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { CardContentT, CardT, StatusT } from '@/lib/board/schema';
 import { ChartView, Sparkline } from './chart';
+import { FigureView } from './figure';
+import { GaugeBody } from './gauge';
+import { KanbanBody } from './kanban';
+import { LogBody } from './log';
+import { MAX_TIMER_MS, staleAt } from './filter';
+import { MarkdownMath, MathBody } from './math';
 import {
+  formatDuration,
   formatNumber,
   formatPercent,
   HEIGHT,
@@ -219,6 +226,9 @@ function TimelineBody({ content, size, label }: { content: Of<'timeline'>; size:
   );
 }
 
+/** Stable identity: a new object each render would make Markdown rebuild its renderers. */
+const MARKDOWN_COMPONENTS = { math: MarkdownMath };
+
 function CardBody({ card }: { card: CardT }) {
   const size: Size = card.size ?? 'md';
   const label = card.title;
@@ -243,15 +253,38 @@ function CardBody({ card }: { card: CardT }) {
     case 'markdown':
       return (
         <Scroll size={size} label={label}>
-          <Markdown density="compact" headingLevelStart={4} contentWidth="100%">
+          <Markdown density="compact" headingLevelStart={4} contentWidth="100%" components={MARKDOWN_COMPONENTS}>
             {content.markdown}
           </Markdown>
         </Scroll>
       );
     case 'code':
-      return <CodeBlock code={content.code} language={content.language ?? 'plaintext'} title={content.filename} width="100%" maxHeight={SCROLL_HEIGHT[size]} size="sm" />;
+      return (
+        <CodeBlock
+          code={content.code}
+          language={content.language ?? 'plaintext'}
+          title={content.filename}
+          width="100%"
+          maxHeight={SCROLL_HEIGHT[size]}
+          size="sm"
+          isDiff={content.diff}
+          hasLineNumbers={content.lineNumbers}
+          startLineNumber={content.startLine}
+          highlightLines={content.highlightLines}
+        />
+      );
     case 'alert':
       return <Banner status={content.status} title={content.message} description={content.description} collapsible={false} />;
+    case 'math':
+      return <MathBody latex={content.latex} caption={content.caption} />;
+    case 'gauge':
+      return <GaugeBody content={content} />;
+    case 'log':
+      return <LogBody content={content} size={size} label={label} />;
+    case 'kanban':
+      return <KanbanBody content={content} size={size} label={label} />;
+    case 'figure':
+      return <FigureView content={content} size={size} label={label} />;
     default: {
       // Fails to compile when the schema gains a card type this switch does not render.
       const unreachable: never = content;
@@ -262,10 +295,62 @@ function CardBody({ card }: { card: CardT }) {
 
 type CardViewProps = { card: CardT };
 
+/**
+ * Seconds the card has been stale, or null while it is fresh. Read after mount only: the server's clock and the
+ * first client render would disagree, and one timer per card wakes it exactly when it turns stale, then each minute.
+ */
+export function useStaleFor(updatedAt: string, staleAfter: number | undefined): number | null {
+  const [now, setNow] = useState<number | null>(null);
+  const at = staleAt({ updatedAt, staleAfter });
+  useEffect(() => {
+    if (at === undefined) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const t = Date.now();
+      setNow(t);
+      timer = setTimeout(tick, t > at ? 60_000 : Math.min(at - t + 50, MAX_TIMER_MS));
+    };
+    timer = setTimeout(tick, 0);
+    return () => clearTimeout(timer);
+  }, [at]);
+  if (at === undefined || now === null || now <= at) return null;
+  return (now - at) / 1000;
+}
+
+/** How long a card stays marked as just updated. */
+export const HIGHLIGHT_MS = 4000;
+
+/**
+ * True for a few seconds after `signature` changes while the card is on screen; never on the first render.
+ * Keyed on what the card shows rather than on updatedAt: sources rewrite cards on every tick, and a highlight
+ * on each unchanged refresh would bury the real changes on a wall.
+ */
+export function useJustUpdated(signature: string): boolean {
+  const [seen, setSeen] = useState(signature);
+  // The signature being highlighted: a new change restarts the countdown because the effect sees a new value.
+  const [highlighted, setHighlighted] = useState<string | null>(null);
+  if (seen !== signature) {
+    setSeen(signature);
+    setHighlighted(signature);
+  }
+  useEffect(() => {
+    if (highlighted === null) return;
+    const timer = setTimeout(() => setHighlighted(null), HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [highlighted]);
+  return highlighted !== null;
+}
+
 function CardViewImpl({ card }: { card: CardT }) {
-  const tone = card.tone && card.tone !== 'neutral' ? card.tone : null;
+  const staleFor = useStaleFor(card.updatedAt, card.staleAfter);
+  const signature = useMemo(() => JSON.stringify([card.title, card.subtitle, card.tone, card.source, card.content]), [card]);
+  const isJustUpdated = useJustUpdated(signature);
+  // Stale data is at least a warning, but an error the card already reports stays an error.
+  const declared = card.tone && card.tone !== 'neutral' ? card.tone : null;
+  const tone = staleFor !== null && declared !== 'error' ? 'warning' : declared;
+  const stale = staleFor === null ? null : `Périmé depuis ${formatDuration(staleFor)}`;
   return (
-    <Card padding={4} height="100%">
+    <Card padding={4} height="100%" elevation={isJustUpdated ? 'med' : 'none'}>
       <VStack gap={3} height="100%" justify="between">
         <VStack gap={3}>
           <VStack gap={0.5}>
@@ -281,12 +366,16 @@ function CardViewImpl({ card }: { card: CardT }) {
         </VStack>
         <HStack gap={2} align="center" justify="between">
           {/* The tone dot alone would carry its meaning by color only: its label is repeated here as text. */}
-          {tone || card.source ? (
+          {tone || card.source || stale ? (
             <Text type="supporting" color="secondary" maxLines={1}>
-              {[tone ? TONE_LABEL[tone] : null, card.source].filter(Boolean).join(' · ')}
+              {[stale ?? (tone ? TONE_LABEL[tone] : null), card.source].filter(Boolean).join(' · ')}
             </Text>
           ) : null}
-          <Timestamp value={card.updatedAt} format="relative_short" isLive />
+          <HStack gap={1.5} align="center">
+            {/* The dot pulses only where motion is allowed: StatusDot honors prefers-reduced-motion itself. */}
+            {isJustUpdated ? <StatusDot variant="accent" label="Mis à jour" tooltip="Mis à jour" isPulsing /> : null}
+            <Timestamp value={card.updatedAt} format="relative_short" isLive />
+          </HStack>
         </HStack>
       </VStack>
     </Card>
