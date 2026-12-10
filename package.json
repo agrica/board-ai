@@ -1,5 +1,5 @@
 {
-  "name": "board-ai",
+  "name": "@agrica/board-ai",
   "version": "0.1.3",
   "license": "MIT",
   "private": true,

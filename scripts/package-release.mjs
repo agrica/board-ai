@@ -69,7 +69,7 @@ await writeFile(
   JSON.stringify(
     {
       // Scoped to the repository owner: GitHub Packages only accepts that scope (npx @agrica/board-ai).
-      name: '@agrica/board-ai',
+      name: project.name,
       version: npmVersion,
       description: project.description,
       license: project.license,
