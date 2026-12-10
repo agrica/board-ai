@@ -101,7 +101,7 @@ Pour qu'un orchestrateur et ses sous-agents, ou plusieurs sessions, partagent un
 
 ### Langue
 
-L'interface est en français. `?lang=en` l'affiche en anglais ; sans ce paramètre elle reste en français, quelle que soit la langue du navigateur, pour aller avec le contenu des cartes. Les textes de l'interface sont dans [`src/lib/i18n/messages.ts`](src/lib/i18n/messages.ts) ; le contenu des cartes reste celui que Claude écrit.
+L'interface est en français. `?lang=en` l'affiche en anglais jusque dans les cartes : libellés, boutons, textes pour lecteurs d'écran, format des nombres et des dates. Sans ce paramètre elle reste en français, quelle que soit la langue du navigateur (l'en-tête `Accept-Language` n'est pas lu), pour aller avec le contenu des cartes. Les textes de l'interface sont dans [`src/lib/i18n/messages.ts`](src/lib/i18n/messages.ts) ; ce que Claude écrit dans les cartes n'est pas traduit, et les exports (Markdown, HTML, CSV) restent en français.
 
 ### Thème sombre
 
@@ -115,11 +115,11 @@ Pour faire défiler plusieurs boards : `/b/infra?wall=1&cycle=infra,ci,repo&ever
 
 ### Filtres
 
-« Problèmes » ne garde que les cartes en avertissement ou en erreur, et la recherche (touche `/`) filtre par texte, sans tenir compte des accents. Le filtre reste dans l'adresse (`?only=issues&q=api`) : vous pouvez la partager ou la mettre en favori. L'onglet du navigateur affiche le nombre de problèmes.
+« Problèmes » ne garde que les cartes en avertissement ou en erreur (y compris une arborescence dont un nœud l'est), et la recherche (touche `/`) filtre par texte, sans tenir compte des accents. Le filtre reste dans l'adresse (`?only=issues&q=api`) : vous pouvez la partager ou la mettre en favori. L'onglet du navigateur affiche le nombre de problèmes.
 
 ### Historique
 
-Chaque écriture conserve la version qu'elle remplace (les 100 dernières par board), y compris avant une suppression. Demandez à Claude de lister les versions (`board_history`, 20 par défaut, `limit` jusqu'à 100) et d'en restaurer une (`board_restore`, qui fonctionne aussi sur un fichier devenu illisible) ; une restauration s'annule de la même façon. Une écriture qui ne change rien garde la même version et n'ajoute rien à l'historique, et les rafraîchissements des sources automatiques n'y sont pas conservés. `board_delete` avec `purge` efface aussi tout l'historique du board ; sans `purge`, l'historique d'un board supprimé est effacé 30 jours après la suppression, sauf s'il a été recréé entre-temps.
+Chaque écriture conserve la version qu'elle remplace (les 100 dernières par board), y compris avant une suppression. Demandez à Claude de lister les versions (`board_history`, 20 par défaut, `limit` jusqu'à 100) et d'en restaurer une (`board_restore`, qui fonctionne aussi sur un fichier devenu illisible) ; une restauration s'annule de la même façon. Un numéro de version n'est jamais réutilisé, même après une modification du fichier à la main suivie d'un redémarrage. Une écriture qui ne change rien garde la même version et n'ajoute rien à l'historique, et les rafraîchissements des sources automatiques n'y sont pas conservés. `board_delete` avec `purge` efface aussi tout l'historique du board ; sans `purge`, l'historique d'un board supprimé est effacé 30 jours après la suppression, sauf s'il a été recréé entre-temps.
 
 L'historique est un fichier SQLite (`node:sqlite`, intégré à Node) placé hors du dossier des boards : `data/history.sqlite` dans le dossier de travail par défaut, ou `BOARD_HISTORY_DB`. S'il est illisible, les écritures continuent et l'erreur est journalisée.
 
@@ -273,6 +273,7 @@ Le board n'a pas de compte ni de mot de passe : sa protection, c'est de ne rien 
 | `BOARD_WS` | Espace de travail de la ligne de commande (comme `--ws`) | espace par défaut |
 | `BOARD_HOME` | Avec `npx board-ai` : dossier de données à la place du dossier par utilisateur | `%LOCALAPPDATA%\board-ai` ou `~/.local/share/board-ai` |
 | `BOARD_NO_OPEN` | Avec `npx board-ai` : n'ouvre pas le navigateur | non défini |
+| `BOARD_RELEASE_URL` | Avec `npx board-ai` : adresse du paquet que les hooks git, Claude Desktop et `claude-hook --print-config` appellent par `npx --yes`, pour figer une version | `…/releases/latest/download/board-ai.tgz` |
 | `HOSTNAME` | Adresse d'écoute, **release uniquement** ; laissez `127.0.0.1` (le serveur n'a pas d'authentification) | `127.0.0.1` |
 | Variables nommées par `auth.env` | Secrets des sources HTTP (`HA_TOKEN`…), lus à chaque requête, jamais écrits dans un fichier | aucune |
 
@@ -311,7 +312,7 @@ Les composants d'interface viennent d'Astryx : `pnpm astryx component <Nom>` don
 ### Ajouter un type de carte
 
 1. Le schéma : ajoutez-le à l'union `CardContent` dans [`src/lib/board/schema.ts`](src/lib/board/schema.ts). Ses tableaux deviennent automatiquement modifiables par les `ops` de patch.
-2. Le rendu : ajoutez son cas dans `CardBody` ([`src/components/board/card-view.tsx`](src/components/board/card-view.tsx)) et, s'il a des statuts propres, dans le filtre « Problèmes » ([`src/components/board/filter.ts`](src/components/board/filter.ts)).
+2. Le rendu : ajoutez son cas dans `CardBody` ([`src/components/board/card-view.tsx`](src/components/board/card-view.tsx)), avec ses textes dans `messages.ts`. Le filtre « Problèmes » ([`src/components/board/filter.ts`](src/components/board/filter.ts)) lit le schéma : les éléments de tableau qui portent `status`, `tone`, `level` ou `thresholds` comptent sans rien y ajouter ; ne le modifiez que pour un tableau dont l'état ne signale pas un problème (comme `chart.annotations`).
 3. Le mode d'emploi : un exemple JSON dans [`skills/board-display/references/card-types.md`](skills/board-display/references/card-types.md) (les tests le valident contre le schéma) et une ligne dans le tableau de [`skills/board-display/SKILL.md`](skills/board-display/SKILL.md).
 
 ### Ajouter un texte d'interface
