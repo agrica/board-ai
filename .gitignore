@@ -1,0 +1,15 @@
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+.env*.local
+# Local board data stays on this machine
+data/
+.tmp/
+coverage/
+release/
+.claude/
+graft/
+GEMINI.md
+.ignore

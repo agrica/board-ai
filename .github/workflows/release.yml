@@ -1,0 +1,45 @@
+name: Release
+
+# Push a version tag (git tag v0.2.0 && git push origin v0.2.0) to publish a GitHub release
+# with a ready-to-run archive. Tags are only released when the full CI passes.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node || '24' }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+      - run: pnpm build
+      - name: Package
+        run: |
+          node scripts/package-release.mjs "$GITHUB_REF_NAME"
+          cd release
+          tar -czf "board-ai-$GITHUB_REF_NAME.tar.gz" "board-ai-$GITHUB_REF_NAME"
+          zip -qr "board-ai-$GITHUB_REF_NAME.zip" "board-ai-$GITHUB_REF_NAME"
+          sha256sum board-ai-*.tar.gz board-ai-*.zip > SHA256SUMS.txt
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/board-ai-*.tar.gz release/board-ai-*.zip release/SHA256SUMS.txt \
+            --title "Board AI $GITHUB_REF_NAME" --generate-notes --verify-tag

@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "board": {
+      "type": "http",
+      "url": "http://127.0.0.1:3333/api/mcp"
+    },
+    "next-devtools": {
+      "command": "cmd",
+      "args": [
+        "/c",
+        "npx",
+        "-y",
+        "next-devtools-mcp@0.4.2"
+      ]
+    },
+    "graft": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@nanonets/graft",
+        "mcp"
+      ]
+    }
+  }
+}
