@@ -161,6 +161,21 @@ const stateFile = (dir, board, session) => path.join(dir, `${board}--${(session 
  * older than staleMs (a crashed run) is broken; past waitMs the work runs anyway rather than lose
  * the event.
  */
+const BUSY = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
+let tmpCount = 0;
+
+/** rename, retried while Windows (indexer, antivirus) briefly holds the target. */
+async function renameRetry(from, to, tries = 10) {
+  for (let i = 1; ; i++) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      if (i >= tries || !BUSY.has(error.code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10 * i));
+    }
+  }
+}
+
 export async function withLock(file, fn, { waitMs = 1500, staleMs = 5000, retryMs = 15 } = {}) {
   const lock = `${file}.lock`;
   const start = Date.now();
@@ -170,7 +185,8 @@ export async function withLock(file, fn, { waitMs = 1500, staleMs = 5000, retryM
       await mkdir(lock);
       held = true;
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
+      // Windows reports a lock directory still being deleted as EPERM/EACCES: busy, not broken.
+      if (!BUSY.has(error.code)) throw error;
       const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
       if (age > staleMs) await rm(lock, { recursive: true, force: true });
       else if (Date.now() - start > waitMs) break;
@@ -194,9 +210,9 @@ async function readTasks(file) {
 }
 
 async function writeTasks(file, tasks) {
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = `${file}.${process.pid}.${++tmpCount}.tmp`;
   await writeFile(tmp, JSON.stringify({ tasks }), 'utf8');
-  await rename(tmp, file);
+  await renameRetry(tmp, file);
 }
 
 /** Title of a session board, from the project folder. */
