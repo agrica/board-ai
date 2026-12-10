@@ -1,6 +1,6 @@
 # Board AI
 
-[![CI](https://github.com/jmorille/board-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmorille/board-ai/actions/workflows/ci.yml?query=branch%3Amain) [![Dernière version](https://img.shields.io/github/v/release/jmorille/board-ai?label=version)](https://github.com/jmorille/board-ai/releases/latest) [![Node.js 24 ou plus](https://img.shields.io/badge/node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/) [![Dernier commit](https://img.shields.io/github/last-commit/jmorille/board-ai/main?label=dernier%20commit)](https://github.com/jmorille/board-ai/commits/main) [![Licence MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE) [![CVE](https://github.com/jmorille/board-ai/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/jmorille/board-ai/actions/workflows/security.yml?query=branch%3Amain) [![Dependabot](https://img.shields.io/badge/dependabot-actif-025E8C?logo=dependabot)](https://github.com/jmorille/board-ai/network/updates)
+[![CI](https://github.com/agrica/board-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/agrica/board-ai/actions/workflows/ci.yml?query=branch%3Amain) [![Dernière version](https://img.shields.io/github/v/release/agrica/board-ai?label=version)](https://github.com/agrica/board-ai/releases/latest) [![Node.js 24 ou plus](https://img.shields.io/badge/node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/) [![Dernier commit](https://img.shields.io/github/last-commit/agrica/board-ai/main?label=dernier%20commit)](https://github.com/agrica/board-ai/commits/main) [![Licence MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE) [![CVE](https://github.com/agrica/board-ai/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/agrica/board-ai/actions/workflows/security.yml?query=branch%3Amain) [![Dependabot](https://img.shields.io/badge/dependabot-actif-025E8C?logo=dependabot)](https://github.com/agrica/board-ai/network/updates)
 
 Tableau d'affichage local que Claude (ou tout client MCP) remplit en direct : indicateurs, jauges, statuts, tableaux, graphiques, journaux, kanban, formules et figures. Les données restent sur la machine.
 
@@ -9,7 +9,7 @@ Tableau d'affichage local que Claude (ou tout client MCP) remplit en direct : in
 Le plus rapide, sans cloner le dépôt ni rien configurer (Node.js 24 ou plus récent) :
 
 ```bash
-npx -y https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz
+npx -y https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz
 ```
 
 Le board démarre sur http://127.0.0.1:3333 et s'ouvre dans le navigateur ; ses données vont dans `%LOCALAPPDATA%\board-ai` (Windows) ou `~/.local/share/board-ai`. Déclarez-le ensuite à Claude avec `claude mcp add --transport http board http://127.0.0.1:3333/api/mcp`. Les autres façons de lancer le paquet (GitHub Packages, version figée, options) sont dans [Avec npx](#avec-npx).
@@ -31,36 +31,36 @@ claude mcp add --transport http board http://127.0.0.1:3333/api/mcp
 
 Puis demandez par exemple à Claude : « Affiche sur le board l'état de ce dépôt » ou « Explique-moi le théorème de Pythagore sur le board ».
 
-Une [release](https://github.com/jmorille/board-ai/releases) contient une version prête à lancer (`node start.mjs`), sans installation. Chaque archive porte une attestation de provenance : vérifiez qu'elle a bien été construite par la CI de ce dépôt avec
+Une [release](https://github.com/agrica/board-ai/releases) contient une version prête à lancer (`node start.mjs`), sans installation. Chaque archive porte une attestation de provenance : vérifiez qu'elle a bien été construite par la CI de ce dépôt avec
 
 ```bash
-gh attestation verify board-ai-vX.Y.Z.zip -R jmorille/board-ai
+gh attestation verify board-ai-vX.Y.Z.zip -R agrica/board-ai
 ```
 
 ### Avec npx
 
-Chaque release est publiée sur **GitHub Packages** sous le nom `@jmorille/board-ai` (Node.js 24 ou plus récent). GitHub Packages demande un jeton même pour un paquet public : mettez une fois dans votre `~/.npmrc` utilisateur (jamais dans un fichier de projet) un jeton GitHub qui a le droit `read:packages` :
+Chaque release est publiée sur **GitHub Packages** sous le nom `@agrica/board-ai` (Node.js 24 ou plus récent). GitHub Packages demande un jeton même pour un paquet public : mettez une fois dans votre `~/.npmrc` utilisateur (jamais dans un fichier de projet) un jeton GitHub qui a le droit `read:packages` :
 
 ```
-@jmorille:registry=https://npm.pkg.github.com
+@agrica:registry=https://npm.pkg.github.com
 //npm.pkg.github.com/:_authToken=VOTRE_JETON_GITHUB
 ```
 
 ```bash
-npx -y @jmorille/board-ai                 # démarre sur http://127.0.0.1:3333 et ouvre le navigateur
-npx -y @jmorille/board-ai@0.1.2          # une version précise
+npx -y @agrica/board-ai                 # démarre sur http://127.0.0.1:3333 et ouvre le navigateur
+npx -y @agrica/board-ai@0.1.3          # une version précise
 ```
 
 Sans jeton, la même archive est jointe à chaque release GitHub (`board-ai.tgz`) et npx la lance directement depuis son adresse :
 
 ```bash
-npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz                        # démarre sur http://127.0.0.1:3333 et ouvre le navigateur
-npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz --port 3400 --no-open
-npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz data-dir               # affiche le dossier de données utilisé
-npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz backup                 # toute autre commande est celle de board.mjs (help-cli les liste)
+npx https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz                        # démarre sur http://127.0.0.1:3333 et ouvre le navigateur
+npx https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz --port 3400 --no-open
+npx https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz data-dir               # affiche le dossier de données utilisé
+npx https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz backup                 # toute autre commande est celle de board.mjs (help-cli les liste)
 ```
 
-`latest/download` suit toujours la dernière release ; pour figer une version, remplacez-le par `download/vX.Y.Z` (`https://github.com/jmorille/board-ai/releases/download/vX.Y.Z/board-ai.tgz`). Le fichier figure dans `SHA256SUMS.txt` et dans l'attestation de provenance de la release : vous pouvez le télécharger puis lancer `npx ./board-ai.tgz` après `gh attestation verify board-ai.tgz -R jmorille/board-ai`. npx garde le paquet en cache : la commande `latest` reprend la nouvelle version quand l'URL renvoie un autre fichier, et `npx --yes` évite la question de confirmation.
+`latest/download` suit toujours la dernière release ; pour figer une version, remplacez-le par `download/vX.Y.Z` (`https://github.com/agrica/board-ai/releases/download/vX.Y.Z/board-ai.tgz`). Le fichier figure dans `SHA256SUMS.txt` et dans l'attestation de provenance de la release : vous pouvez le télécharger puis lancer `npx ./board-ai.tgz` après `gh attestation verify board-ai.tgz -R agrica/board-ai`. npx garde le paquet en cache : la commande `latest` reprend la nouvelle version quand l'URL renvoie un autre fichier, et `npx --yes` évite la question de confirmation.
 
 Dans la suite, `npx board-ai` désigne l'une de ces commandes.
 
@@ -275,7 +275,7 @@ Relancer `board-ai` (ou `npx …/board-ai.tgz`) alors que le board tourne déjà
 
 `board setup --windows` crée une tâche planifiée pour votre seul compte Windows, sans droits administrateur : à chaque ouverture de session, le board démarre en arrière-plan, sans fenêtre de console et sans ouvrir le navigateur.
 
-    npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz setup --windows
+    npx https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz setup --windows
 
 - `board setup --windows --check` indique si la tâche existe et ce qu'elle lance.
 - `board setup --windows --remove` la supprime (un board déjà démarré continue de tourner).

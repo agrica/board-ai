@@ -18,10 +18,10 @@ describe('CLI invocation for hooks and configs', () => {
   it('keeps node + CLI paths outside npx, and calls npx with the release URL inside it', () => {
     expect(cliPrefix({ node: '/n', cli: '/repo/scripts/board.mjs' })).toEqual(['/n', '/repo/scripts/board.mjs']);
     expect(cliPrefix({ node: '/n', cli: NPX_CLI, npx: '/bin/npx' })).toEqual(['/bin/npx', '--yes', RELEASE_URL]);
-    const pinned = 'https://github.com/jmorille/board-ai/releases/download/v1.2.3/board-ai.tgz';
+    const pinned = 'https://github.com/agrica/board-ai/releases/download/v1.2.3/board-ai.tgz';
     expect(cliPrefix({ node: '/n', cli: NPX_CLI, npx: 'npx', env: { BOARD_RELEASE_URL: pinned } })).toEqual(['npx', '--yes', pinned]);
     expect(releaseUrl()).toBe(RELEASE_URL);
-    expect(RELEASE_URL).toBe('https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz');
+    expect(RELEASE_URL).toBe('https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz');
   });
 
   it('uses the npx next to node when there is one', () => {

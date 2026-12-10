@@ -68,8 +68,8 @@ await writeFile(
   path.join(out, 'package.json'),
   JSON.stringify(
     {
-      // Scoped to the repository owner: GitHub Packages only accepts that scope (npx @jmorille/board-ai).
-      name: '@jmorille/board-ai',
+      // Scoped to the repository owner: GitHub Packages only accepts that scope (npx @agrica/board-ai).
+      name: '@agrica/board-ai',
       version: npmVersion,
       description: project.description,
       license: project.license,
@@ -111,7 +111,7 @@ await writeFile(
 Requires Node.js ${nodeMin}.
 
   node start.mjs              (data in ./data next to this file)
-  npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz
+  npx https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz
                               (data in %LOCALAPPDATA%\\board-ai or ~/.local/share/board-ai)
 
 Board:      http://127.0.0.1:3333

@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   automerge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'jmorille/board-ai'
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'agrica/board-ai'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -251,7 +251,7 @@ describe('setup for Claude Desktop through npx', () => {
   });
 
   it('follows the launcher variable and a pinned release URL', async () => {
-    const pinned = 'https://github.com/jmorille/board-ai/releases/download/v1.0.0/board-ai.tgz';
+    const pinned = 'https://github.com/agrica/board-ai/releases/download/v1.0.0/board-ai.tgz';
     expect(await setup(['--desktop', '--dry-run'], { env: { BOARD_VIA_NPX: '1', BOARD_RELEASE_URL: pinned } })).toBe(0);
     expect(out).toContain(JSON.stringify({ command: 'npx', args: ['--yes', pinned, 'mcp-bridge', '--url', MCP_URL] }));
   });

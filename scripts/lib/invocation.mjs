@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 /** The package npx runs (GitHub releases only, nothing is published to npm). */
-export const RELEASE_URL = 'https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz';
+export const RELEASE_URL = 'https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz';
 
 /**
  * True when the CLI runs from npm's npx cache: a path segment "_npx", or BOARD_VIA_NPX=1 (set by
