@@ -1,9 +1,11 @@
 import * as z from 'zod';
 
 /** Board and card ids: lowercase slugs, safe as file names and URL segments. */
+/** Exported so the skill's documented rule can be checked against it. */
+export const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const Id = z
   .string()
-  .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Use 1-64 lowercase letters, digits, "-" or "_", starting with a letter or digit.');
+  .regex(ID_PATTERN, 'Use 1-64 lowercase letters, digits, "-" or "_", starting with a letter or digit.');
 
 export const Tone = z.enum(['neutral', 'info', 'success', 'warning', 'error']);
 export const Status = z.enum(['ok', 'warning', 'error', 'info', 'unknown']);

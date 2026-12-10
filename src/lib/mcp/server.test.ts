@@ -1,6 +1,7 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ID_PATTERN as Id } from '@/lib/board/schema';
 import { freshStore } from '@/test/fresh-store';
 
 const MCP_URL = 'http://127.0.0.1:3333/api/mcp';
@@ -74,6 +75,9 @@ describe('MCP endpoint', () => {
     const manifest = await skills.read(entry!);
     expect(manifest.verified).toBe(true);
     expect(manifest.body).toContain('board_put_cards');
+    // One frontmatter, and the id rule quoted exactly as the schema enforces it.
+    expect(manifest.body.match(/^name: /gm) ?? []).toHaveLength(0);
+    expect(manifest.body).toContain(`\`${Id.source}\``);
     const reference = await skills.read(entry!, 'references/card-types.md');
     expect(reference.text).toContain('## kpi');
   });
