@@ -48,7 +48,7 @@ describe('Board', () => {
 describe('skill documentation', () => {
   it('every content example in references/card-types.md is valid', async () => {
     const doc = await readFile(path.join(process.cwd(), 'skills/board-display/references/card-types.md'), 'utf8');
-    const blocks = [...doc.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]!.trim()).filter((b) => b.startsWith('{ "type"'));
+    const blocks = [...doc.matchAll(/```json\r?\n([\s\S]*?)```/g)].map((m) => m[1]!.trim()).filter((b) => b.startsWith('{ "type"'));
     expect(blocks.length).toBeGreaterThanOrEqual(11);
     const types = new Set<string>();
     for (const block of blocks) {

@@ -1,0 +1,5 @@
+# LF everywhere, whatever the contributor's OS or core.autocrlf: the skill files are
+# served with SHA-256 digests and parsed by tests, so their bytes must not change on checkout.
+* text=auto eol=lf
+*.png binary
+*.ico binary
