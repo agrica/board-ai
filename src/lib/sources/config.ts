@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { Id } from '@/lib/board/schema';
 import { issues } from '@/lib/zod-issues';
 import { allowedBy, parseHostEntry, scrubUrl, type HostEntry } from './net';
+import { isWindows } from '@/lib/platform';
 
 /**
  * Local automation config (sources.json). Written by the user only: no MCP tool can create or
@@ -229,7 +230,7 @@ export async function loadSources(file: string, dataDir?: string): Promise<Loade
     throw new SourcesConfigError(`${path.basename(file)} is not valid JSON: ${(error as Error).message}`);
   }
   // Windows has no POSIX owner or mode bits worth checking: its ACLs guard the file instead.
-  if (process.platform !== 'win32') {
+  if (!isWindows()) {
     const reason = untrusted(await stat(/*turbopackIgnore: true*/ file), process.getuid?.());
     if (reason) throw new SourcesConfigError(`${path.basename(file)} ignored: ${reason}`);
   }

@@ -9,6 +9,7 @@ import { readFileSource, type FileReading } from './files';
 import { readHttpSource } from './http';
 import { createMetricReader, nodeSystem, SourceError, type SystemReader } from './system';
 import { filePatch, metricPatch } from './writer';
+import { isWindows } from '@/lib/platform';
 
 /**
  * Feeds cards from local sources declared in sources.json: system metrics and HTTP sources on a
@@ -78,7 +79,7 @@ export interface SourcesRunner {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const sameName = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+const sameName = (a: string, b: string) => (isWindows() ? a.toLowerCase() === b.toLowerCase() : a === b);
 
 export function createRunner(config: LoadedSources, overrides: Partial<RunnerDeps> = {}): SourcesRunner {
   const deps = { ...defaults, ...overrides };

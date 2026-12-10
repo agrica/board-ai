@@ -58,7 +58,7 @@ export const nodeSystem: SystemReader = {
   memory: () => ({ total: os.totalmem(), free: os.freemem() }),
   uptime: () => os.uptime(),
   loadavg: () => os.loadavg(),
-  platform: process.platform,
+  platform: os.platform(),
   async disk(p) {
     const s = await statfs(/*turbopackIgnore: true*/ p);
     return { total: s.blocks * s.bsize, free: s.bfree * s.bsize, available: s.bavail * s.bsize };

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { Id } from '@/lib/board/schema';
 import { untrusted } from '@/lib/sources/config';
 import { issues } from '@/lib/zod-issues';
+import { isWindows } from '@/lib/platform';
 
 /**
  * The LAN mirror config, data/mirror.json. Only the user writes it (no MCP tool, route or CLI
@@ -58,7 +59,7 @@ export async function loadMirror(file: string, mainPort: number = Number(process
     throw new MirrorConfigError(`${path.basename(file)} is not valid JSON: ${(error as Error).message}`);
   }
   // Same rule as sources.json: a file another user could write would let them publish boards.
-  if (process.platform !== 'win32') {
+  if (!isWindows()) {
     const reason = untrusted(await stat(/*turbopackIgnore: true*/ file), process.getuid?.());
     if (reason) throw new MirrorConfigError(`${path.basename(file)} ignored: ${reason}`);
   }

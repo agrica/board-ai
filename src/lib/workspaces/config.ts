@@ -7,6 +7,7 @@ import { ID_PATTERN } from '@/lib/board/schema';
 import type { Workspace } from '@/lib/board/workspace';
 import { untrusted } from '@/lib/sources/config';
 import { issues } from '@/lib/zod-issues';
+import { isWindows } from '@/lib/platform';
 
 /**
  * data/workspaces.json, written by the user only: { "<name>": "<folder>" }. A folder is absolute
@@ -32,7 +33,7 @@ export function workspacesFile(env: Record<string, string | undefined> = process
   return path.resolve(/*turbopackIgnore: true*/ env.BOARD_WORKSPACES || path.join(/*turbopackIgnore: true*/ cwd, 'data', 'workspaces.json'));
 }
 
-const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+const same = (a: string, b: string) => (isWindows() ? a.toLowerCase() === b.toLowerCase() : a === b);
 const within = (root: string, target: string) => {
   const rel = path.relative(root, target);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
@@ -75,7 +76,7 @@ export function listWorkspaces(file: string = workspacesFile()): Workspace[] {
   let list: Workspace[] = [];
   try {
     // Same rule as sources.json: a file another user could write would open folders to MCP writes.
-    const reason = process.platform === 'win32' ? null : untrusted(info, process.getuid?.());
+    const reason = isWindows() ? null : untrusted(info, process.getuid?.());
     if (reason) throw new Error(path.basename(file) + ' ignored: ' + reason);
     list = parseWorkspaces(JSON.parse(readFileSync(/*turbopackIgnore: true*/ file, 'utf8')), file);
   } catch (error) {
