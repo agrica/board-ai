@@ -16,6 +16,6 @@ describe('proxy', () => {
   it('accepts loopback origins and rejects foreign ones', () => {
     expect(proxy(request({ host: 'localhost:3333', origin: 'http://localhost:3333' })).status).toBe(200);
     expect(proxy(request({ host: 'localhost:3333', origin: 'https://evil.example' })).status).toBe(403);
-    expect(proxy(request({ host: 'localhost:3333', origin: 'null' })).status).toBe(200);
+    expect(proxy(request({ host: 'localhost:3333', origin: 'null' })).status).toBe(403);
   });
 });

@@ -113,7 +113,7 @@ describe('board tools', () => {
 
     const bad = await call('board_patch_card', { board: 'demo', card: 'k', content: { value: { nested: true } } });
     expect(bad.isError).toBe(true);
-    expect(text(bad)).toContain('Change rejected');
+    expect(text(bad)).toContain('Card "k" (kpi): value');
     expect((await ctx.store.getBoard('demo'))?.cards[0]).toMatchObject({ content: { value: 2 } });
   });
 
@@ -124,6 +124,27 @@ describe('board tools', () => {
 
     const invalid = await call('board_put_cards', { board: 'demo', cards: [{ id: 'Bad Id', title: 'A', content: { type: 'markdown', markdown: 'x' } }] });
     expect(invalid.isError).toBe(true);
+
+    const typo = await call('board_put_cards', { board: 'demo', cards: [{ id: 'a', title: 'A', colour: 'red', content: { type: 'markdown', markdown: 'x' } }] });
+    expect(typo.isError).toBe(true);
+    expect(text(typo)).toContain('colour');
+  });
+
+  it('requires the board id on tools that remove data', async () => {
+    await call('board_put_cards', { cards: [{ id: 'a', title: 'A', content: { type: 'markdown', markdown: 'x' } }] });
+    expect((await call('board_clear', {})).isError).toBe(true);
+    expect((await call('board_remove_cards', { cards: ['a'] })).isError).toBe(true);
+    expect((await ctx.store.getBoard('main'))?.cards).toHaveLength(1);
+  });
+
+  it('clears optional card fields with null', async () => {
+    await call('board_put_cards', { board: 'demo', cards: [{ id: 'k', title: 'K', subtitle: 'old', tone: 'error', content: { type: 'kpi', value: 1, unit: '%' } }] });
+    const result = await call('board_patch_card', { board: 'demo', card: 'k', subtitle: null, tone: null, content: { unit: null } });
+    expect(result.isError).toBeFalsy();
+    const card = (await ctx.store.getBoard('demo'))?.cards[0];
+    expect(card?.subtitle).toBeUndefined();
+    expect(card?.tone).toBeUndefined();
+    expect(card?.content).toEqual({ type: 'kpi', value: 1 });
   });
 
   it('moves, removes, clears and deletes', async () => {
@@ -147,5 +168,6 @@ describe('board tools', () => {
     const read = await client.readResource({ uri: 'board://demo' });
     const first = read.contents[0] as { text?: string };
     expect(JSON.parse(first.text ?? '{}')).toMatchObject({ id: 'demo', title: 'Demo' });
+    await expect(client.readResource({ uri: 'board://missing' })).rejects.toThrow(/not found/i);
   });
 });

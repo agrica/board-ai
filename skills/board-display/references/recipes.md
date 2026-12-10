@@ -8,7 +8,7 @@ Data:
 - `git rev-parse --abbrev-ref HEAD`, `git status --porcelain` → branch and dirty files
 - `git log --since="14 days ago" --pretty=format:"%h|%an|%ad|%s" --date=iso` → recent commits
 - `git shortlog -sn --since="30 days ago"` → contributors
-- `git log --since="14 days ago" --date=short --pretty=format:%ad | sort | uniq -c` → commits per day
+- commits per day: `git log --since="14 days ago" --date=short --pretty=format:%ad | sort | uniq -c` (POSIX shell), or in PowerShell `git log --since="14 days ago" --date=short --pretty=format:%ad | Group-Object | Select-Object Name,Count`
 
 Board `repo`, sections `now`, `activity`:
 - kpi `branch` (span 3), kpi `dirty-files` (tone warning when > 0), kpi `commits-14d` with sparkline per day, kpi `contributors-30d`

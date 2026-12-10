@@ -13,7 +13,7 @@ import { Table } from '@astryxdesign/core/Table';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { Token } from '@astryxdesign/core/Token';
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import type { CardContentT, CardT, StatusT } from '@/lib/board/schema';
 import { ChartView, Sparkline } from './chart';
 import {
@@ -32,10 +32,10 @@ import {
 type Size = keyof typeof HEIGHT;
 type Of<T extends CardContentT['type']> = Extract<CardContentT, { type: T }>;
 
-function StatusLabel({ status }: { status: StatusT }) {
+function StatusLabel({ status, isPulsing }: { status: StatusT; isPulsing?: boolean }) {
   return (
     <HStack gap={1.5} align="center">
-      <StatusDot variant={STATUS_DOT[status]} label={STATUS_LABEL[status]} />
+      <StatusDot variant={STATUS_DOT[status]} label={STATUS_LABEL[status]} isPulsing={isPulsing} />
       <Text type="supporting">{STATUS_LABEL[status]}</Text>
     </HStack>
   );
@@ -45,9 +45,16 @@ function When({ value }: { value: string }) {
   return isIsoDate(value) ? <Timestamp value={value} format="auto" /> : <Text type="supporting" color="secondary">{value}</Text>;
 }
 
-function Scroll({ size, children }: { size: Size; children: ReactNode }) {
+/** Cards without an explicit span take a third of the default 12-column board. */
+export const DEFAULT_SPAN = 4;
+
+/**
+ * A scrollable box must be reachable by keyboard to be scrolled without a mouse,
+ * and once focusable it needs a name so screen readers announce what it holds.
+ */
+function Scroll({ size, label, children }: { size: Size; label: string; children: ReactNode }) {
   return (
-    <VStack isScrollable style={{ maxHeight: SCROLL_HEIGHT[size] }}>
+    <VStack isScrollable style={{ maxHeight: SCROLL_HEIGHT[size] }} tabIndex={0} role="region" aria-label={label}>
       {children}
     </VStack>
   );
@@ -81,7 +88,7 @@ function KpiBody({ content }: { content: Of<'kpi'> }) {
   );
 }
 
-function TableBody({ content, size }: { content: Of<'table'>; size: Size }) {
+function TableBody({ content, size, label }: { content: Of<'table'>; size: Size; label: string }) {
   type Row = Record<string, string | number | boolean | null> & { __row: number };
   const rows: Row[] = content.rows.map((row, index) => ({ ...row, __row: index }));
   const columns = content.columns.map((col) => ({
@@ -106,15 +113,15 @@ function TableBody({ content, size }: { content: Of<'table'>; size: Size }) {
     },
   }));
   return (
-    <Scroll size={size}>
+    <Scroll size={size} label={label}>
       <Table data={rows} columns={columns} idKey={(row) => row.__row} density={content.density ?? 'compact'} hasHover />
     </Scroll>
   );
 }
 
-function ListBody({ content, size }: { content: Of<'list'>; size: Size }) {
+function ListBody({ content, size, label }: { content: Of<'list'>; size: Size; label: string }) {
   return (
-    <Scroll size={size}>
+    <Scroll size={size} label={label}>
       <List hasDividers density="compact" edge="flush" listStyle={content.ordered ? 'decimal' : 'none'}>
         {content.items.map((item, i) => (
           <ListItem
@@ -122,8 +129,14 @@ function ListBody({ content, size }: { content: Of<'list'>; size: Size }) {
             label={item.label}
             description={item.description}
             href={item.href}
-            startContent={item.status ? <StatusDot variant={STATUS_DOT[item.status]} label={STATUS_LABEL[item.status]} /> : undefined}
-            endContent={item.meta ? <Text type="supporting" color="secondary">{item.meta}</Text> : undefined}
+            endContent={
+              item.status || item.meta ? (
+                <HStack gap={3} align="center">
+                  {item.meta ? <Text type="supporting" color="secondary">{item.meta}</Text> : null}
+                  {item.status ? <StatusLabel status={item.status} /> : null}
+                </HStack>
+              ) : undefined
+            }
           />
         ))}
       </List>
@@ -131,18 +144,20 @@ function ListBody({ content, size }: { content: Of<'list'>; size: Size }) {
   );
 }
 
-function StatusBody({ content, size }: { content: Of<'status'>; size: Size }) {
+function StatusBody({ content, size, label }: { content: Of<'status'>; size: Size; label: string }) {
   return (
-    <Scroll size={size}>
+    <Scroll size={size} label={label}>
       <List hasDividers density="compact" edge="flush">
         {content.items.map((item, i) => (
           <ListItem
             key={i}
             label={item.label}
             description={item.detail}
-            startContent={<StatusDot variant={STATUS_DOT[item.status]} label={STATUS_LABEL[item.status]} isPulsing={item.status === 'error'} />}
             endContent={
-              item.updatedAt ? <Timestamp value={item.updatedAt} format="relative_short" isLive /> : <Text type="supporting" color="secondary">{STATUS_LABEL[item.status]}</Text>
+              <HStack gap={3} align="center">
+                {item.updatedAt ? <Timestamp value={item.updatedAt} format="relative_short" isLive /> : null}
+                <StatusLabel status={item.status} isPulsing={item.status === 'error'} />
+              </HStack>
             }
           />
         ))}
@@ -152,7 +167,6 @@ function StatusBody({ content, size }: { content: Of<'status'>; size: Size }) {
 }
 
 function ProgressBody({ content }: { content: Of<'progress'> }) {
-  const variant = { ok: 'success', warning: 'warning', error: 'error', info: 'accent', unknown: 'neutral' } as const;
   return (
     <VStack gap={3}>
       {content.items.map((item, i) => (
@@ -163,7 +177,7 @@ function ProgressBody({ content }: { content: Of<'progress'> }) {
           max={item.max ?? 100}
           hasValueLabel
           formatValueLabel={item.valueLabel ? () => item.valueLabel! : undefined}
-          variant={item.status ? variant[item.status] : 'accent'}
+          variant={item.status ? STATUS_DOT[item.status] : 'accent'}
         />
       ))}
     </VStack>
@@ -182,9 +196,9 @@ function MetadataBody({ content }: { content: Of<'metadata'> }) {
   );
 }
 
-function TimelineBody({ content, size }: { content: Of<'timeline'>; size: Size }) {
+function TimelineBody({ content, size, label }: { content: Of<'timeline'>; size: Size; label: string }) {
   return (
-    <Scroll size={size}>
+    <Scroll size={size} label={label}>
       <List hasDividers density="compact" edge="flush">
         {content.events.map((event, i) => (
           <ListItem
@@ -192,8 +206,12 @@ function TimelineBody({ content, size }: { content: Of<'timeline'>; size: Size }
             label={event.label}
             description={event.description}
             align="first-line"
-            startContent={<StatusDot variant={STATUS_DOT[event.status ?? 'unknown']} label={STATUS_LABEL[event.status ?? 'unknown']} />}
-            endContent={<When value={event.time} />}
+            endContent={
+              <HStack gap={3} align="center">
+                <When value={event.time} />
+                {event.status ? <StatusLabel status={event.status} /> : null}
+              </HStack>
+            }
           />
         ))}
       </List>
@@ -203,16 +221,17 @@ function TimelineBody({ content, size }: { content: Of<'timeline'>; size: Size }
 
 function CardBody({ card }: { card: CardT }) {
   const size: Size = card.size ?? 'md';
+  const label = card.title;
   const content = card.content;
   switch (content.type) {
     case 'kpi':
       return <KpiBody content={content} />;
     case 'table':
-      return <TableBody content={content} size={size} />;
+      return <TableBody content={content} size={size} label={label} />;
     case 'list':
-      return <ListBody content={content} size={size} />;
+      return <ListBody content={content} size={size} label={label} />;
     case 'status':
-      return <StatusBody content={content} size={size} />;
+      return <StatusBody content={content} size={size} label={label} />;
     case 'progress':
       return <ProgressBody content={content} />;
     case 'chart':
@@ -220,10 +239,10 @@ function CardBody({ card }: { card: CardT }) {
     case 'metadata':
       return <MetadataBody content={content} />;
     case 'timeline':
-      return <TimelineBody content={content} size={size} />;
+      return <TimelineBody content={content} size={size} label={label} />;
     case 'markdown':
       return (
-        <Scroll size={size}>
+        <Scroll size={size} label={label}>
           <Markdown density="compact" headingLevelStart={4} contentWidth="100%">
             {content.markdown}
           </Markdown>
@@ -233,10 +252,17 @@ function CardBody({ card }: { card: CardT }) {
       return <CodeBlock code={content.code} language={content.language ?? 'plaintext'} title={content.filename} width="100%" maxHeight={SCROLL_HEIGHT[size]} size="sm" />;
     case 'alert':
       return <Banner status={content.status} title={content.message} description={content.description} collapsible={false} />;
+    default: {
+      // Fails to compile when the schema gains a card type this switch does not render.
+      const unreachable: never = content;
+      return unreachable;
+    }
   }
 }
 
-export function CardView({ card }: { card: CardT }) {
+type CardViewProps = { card: CardT };
+
+function CardViewImpl({ card }: { card: CardT }) {
   const tone = card.tone && card.tone !== 'neutral' ? card.tone : null;
   return (
     <Card padding={4} height="100%">
@@ -245,7 +271,7 @@ export function CardView({ card }: { card: CardT }) {
           <VStack gap={0.5}>
             <HStack gap={2} align="center">
               {tone ? <StatusDot variant={TONE_DOT[tone]} label={TONE_LABEL[tone]} tooltip={TONE_LABEL[tone]} /> : null}
-              <Heading level={3} maxLines={1}>
+              <Heading level={3} maxLines={2}>
                 {card.title}
               </Heading>
             </HStack>
@@ -254,12 +280,29 @@ export function CardView({ card }: { card: CardT }) {
           <CardBody card={card} />
         </VStack>
         <HStack gap={2} align="center" justify="between">
-          <Text type="supporting" color="secondary" maxLines={1}>
-            {card.source ?? ''}
-          </Text>
+          {/* The tone dot alone would carry its meaning by color only: its label is repeated here as text. */}
+          {tone || card.source ? (
+            <Text type="supporting" color="secondary" maxLines={1}>
+              {[tone ? TONE_LABEL[tone] : null, card.source].filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
           <Timestamp value={card.updatedAt} format="relative_short" isLive />
         </HStack>
       </VStack>
     </Card>
   );
 }
+
+/**
+ * The store stamps a new updatedAt on every write to a card, so id + updatedAt identify its content:
+ * a board push then re-renders only the cards that changed, not every chart on the page.
+ */
+function sameCard(prev: CardViewProps, next: CardViewProps): boolean {
+  const { card: a, ...restA } = prev;
+  const { card: b, ...restB } = next;
+  if (a.id !== b.id || a.updatedAt !== b.updatedAt) return false;
+  const keys = Object.keys(restA) as (keyof typeof restA)[];
+  return keys.length === Object.keys(restB).length && keys.every((k) => restA[k] === restB[k]);
+}
+
+export const CardView = memo(CardViewImpl, sameCard);

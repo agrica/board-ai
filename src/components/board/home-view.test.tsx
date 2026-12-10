@@ -24,4 +24,20 @@ describe('HomeView', () => {
     expect(screen.queryByText('Principal')).toBeNull();
     expect(screen.getByText('Prod · 4 cartes · ops')).toBeTruthy();
   });
+
+  it('shows whether the list is live', async () => {
+    render(<HomeView initial={[]} />);
+    const source = FakeEventSource.last();
+    expect(source.url).toBe('/api/boards/stream');
+    expect(screen.getByText('Connexion…')).toBeTruthy();
+    await act(async () => source.emit('open'));
+    expect(screen.getByText('En direct')).toBeTruthy();
+    await act(async () => source.emit('error'));
+    expect(screen.getByText('Hors ligne, reconnexion…')).toBeTruthy();
+    source.readyState = FakeEventSource.CLOSED;
+    await act(async () => source.emit('error'));
+    expect(screen.getByText('Déconnecté, rechargez la page')).toBeTruthy();
+    await act(async () => source.emit('boards', []));
+    expect(screen.getByText('En direct')).toBeTruthy();
+  });
 });

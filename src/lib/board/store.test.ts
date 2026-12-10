@@ -82,8 +82,22 @@ describe('patchCard', () => {
   });
 
   it('rejects a patch that would make the card invalid, without writing it', async () => {
-    await expect(ctx.store.patchCard('main', 'a', { content: { value: { nested: true } } })).rejects.toThrow(/Change rejected/);
+    await expect(ctx.store.patchCard('main', 'a', { content: { value: { nested: true } } })).rejects.toThrow(/Card "a" \(kpi\): value/);
     expect((await ctx.store.getBoard('main'))?.version).toBe(1);
+  });
+
+  it('rejects unknown content fields instead of storing them', async () => {
+    await expect(ctx.store.patchCard('main', 'a', { content: { valeu: 42 } })).rejects.toThrow(/Card "a" \(kpi\).*valeu/);
+    expect((await onDisk('main')).cards[0]?.content).toEqual({ type: 'kpi', value: 1 });
+  });
+
+  it('removes fields set to null, on the card and in its content', async () => {
+    await ctx.store.configureBoard('main', { sections: [{ id: 's', title: 'S' }] });
+    await ctx.store.patchCard('main', 'a', { subtitle: 'sub', tone: 'error', section: 's', source: 'cmd', content: { unit: '%' } });
+    const board = await ctx.store.patchCard('main', 'a', { subtitle: null, tone: null, section: null, source: null, content: { unit: null } });
+    const card = board.cards[0]!;
+    for (const key of ['subtitle', 'tone', 'section', 'source'] as const) expect(card[key]).toBeUndefined();
+    expect(card.content).toEqual({ type: 'kpi', value: 1 });
   });
 
   it('refuses to change the card type', async () => {
@@ -109,6 +123,11 @@ describe('moveCards, removeCards, clearBoard, deleteBoard', () => {
     await expect(ctx.store.moveCards('main', ['x'])).rejects.toThrow(/Unknown cards: x/);
   });
 
+  it('never duplicates a card listed twice', async () => {
+    const board = await ctx.store.moveCards('main', ['b', 'b', 'a']);
+    expect(board.cards.map((c) => c.id)).toEqual(['b', 'a', 'c']);
+  });
+
   it('removes cards and reports the missing ones', async () => {
     const { board, removed, missing } = await ctx.store.removeCards('main', ['b', 'x']);
     expect(removed).toEqual(['b']);
@@ -127,13 +146,23 @@ describe('moveCards, removeCards, clearBoard, deleteBoard', () => {
     await expect(readFile(path.join(ctx.dir, 'main.json'))).rejects.toThrow(/ENOENT/);
     expect(await ctx.store.deleteBoard('main')).toBe(false);
   });
+
+  it('deletes a board whose file is broken', async () => {
+    await writeFile(path.join(ctx.dir, 'broken.json'), '{ not json');
+    await expect(ctx.store.getBoard('broken')).rejects.toThrow(/Board "broken" \(broken.json\) is not valid JSON/);
+    expect(await ctx.store.deleteBoard('broken')).toBe(true);
+    expect(await ctx.store.getBoard('broken')).toBeNull();
+  });
 });
 
 describe('listBoards', () => {
   it('lists valid boards, newest first, and skips unreadable files', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T10:00:00Z'));
     await ctx.store.putCards('old', [kpi('a', 1)]);
-    await new Promise((r) => setTimeout(r, 5));
+    vi.setSystemTime(new Date('2026-01-01T11:00:00Z'));
     await ctx.store.configureBoard('new', { title: 'New' });
+    vi.useRealTimers();
     await writeFile(path.join(ctx.dir, 'broken.json'), '{ not json');
     const boards = await ctx.store.listBoards();
     expect(boards.map((b) => [b.id, b.cardCount])).toEqual([
@@ -145,6 +174,24 @@ describe('listBoards', () => {
   it('reports an invalid board file clearly', async () => {
     await writeFile(path.join(ctx.dir, 'bad.json'), JSON.stringify({ id: 'bad' }));
     await expect(ctx.store.getBoard('bad')).rejects.toThrow(/is not a valid board/);
+    // The message reaches the browser and the model: it must not reveal the local folder.
+    await expect(ctx.store.getBoard('bad')).rejects.not.toThrow(ctx.dir);
+  });
+});
+
+describe('validation', () => {
+  it('rejects duplicate section ids', async () => {
+    await expect(ctx.store.configureBoard('main', { sections: [{ id: 's', title: 'A' }, { id: 's', title: 'B' }] })).rejects.toThrow(/Duplicate section ids: s/);
+  });
+
+  it('keeps the previous file and state when the save fails', async () => {
+    await ctx.store.putCards('main', [kpi('a', 1)]);
+    const fs = await import('node:fs/promises');
+    // A directory where the temp file should go makes writeFile fail.
+    await fs.mkdir(path.join(ctx.dir, `main.json.${process.pid}.tmp`));
+    await expect(ctx.store.putCards('main', [kpi('b', 2)])).rejects.toThrow(/Could not save board "main"/);
+    expect((await onDisk('main')).cards.map((c) => c.id)).toEqual(['a']);
+    expect((await ctx.store.getBoard('main'))?.version).toBe(1);
   });
 });
 
@@ -172,5 +219,34 @@ describe('live updates', () => {
     await writeFile(path.join(ctx.dir, 'main.json'), JSON.stringify({ ...board, title: 'Edited by hand' }));
     await vi.waitFor(() => expect(onBoard).toHaveBeenCalledWith(expect.objectContaining({ title: 'Edited by hand' })), { timeout: 5000 });
     expect((await ctx.store.getBoard('main'))?.title).toBe('Edited by hand');
+  });
+
+  it('does not echo its own writes back through the watcher', async () => {
+    await ctx.store.listBoards(); // starts the watcher
+    const onBoard = vi.fn<(board: BoardT | null) => void>();
+    ctx.store.subscribe('main', onBoard);
+    await ctx.store.putCards('main', [kpi('a', 1)]);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(onBoard).toHaveBeenCalledOnce();
+  });
+
+  it('ignores an invalid hand edit and keeps the last good board', async () => {
+    await ctx.store.configureBoard('main', { title: 'Good' });
+    const onBoard = vi.fn<(board: BoardT | null) => void>();
+    ctx.store.subscribe('main', onBoard);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await writeFile(path.join(ctx.dir, 'main.json'), '{ bad');
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('ignored invalid edit'), expect.any(String)), { timeout: 5000 });
+    expect(onBoard).not.toHaveBeenCalled();
+    expect((await ctx.store.getBoard('main'))?.title).toBe('Good');
+  });
+
+  it('pushes null when a board file is deleted by hand', async () => {
+    await ctx.store.configureBoard('main', { title: 'Gone soon' });
+    const onBoard = vi.fn<(board: BoardT | null) => void>();
+    ctx.store.subscribe('main', onBoard);
+    const { rm } = await import('node:fs/promises');
+    await rm(path.join(ctx.dir, 'main.json'));
+    await vi.waitFor(() => expect(onBoard).toHaveBeenCalledWith(null), { timeout: 5000 });
   });
 });

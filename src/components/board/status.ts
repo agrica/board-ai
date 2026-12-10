@@ -44,7 +44,10 @@ export const SCROLL_HEIGHT = { sm: 220, md: 340, lg: 520 } as const;
 const numberFormat = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
 const percentFormat = new Intl.NumberFormat('fr-FR', { style: 'percent', maximumFractionDigits: 1 });
 
+const compactFormat = new Intl.NumberFormat('fr-FR', { notation: 'compact', maximumFractionDigits: 1 });
+
 export const formatNumber = (v: number) => numberFormat.format(v);
+export const formatCompact = (v: number) => compactFormat.format(v);
 export const formatPercent = (v: number) => percentFormat.format(v);
 
 export function isIsoDate(value: string): boolean {

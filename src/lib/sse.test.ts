@@ -34,4 +34,28 @@ describe('sseResponse', () => {
     await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
     push?.('board', { id: 'after' }); // ignored once closed, must not throw
   });
+
+  it('releases the subscription when the client leaves while start() is still running', async () => {
+    const abort = new AbortController();
+    const unsubscribe = vi.fn<() => void>();
+    let resolveStart: (() => void) | undefined;
+    const response = sseResponse(new Request('http://127.0.0.1/stream', { signal: abort.signal }), async () => {
+      await new Promise<void>((resolve) => (resolveStart = resolve));
+      return unsubscribe;
+    });
+    const reader = response.body!.getReader();
+    void reader.read();
+    await vi.waitFor(() => expect(resolveStart).toBeDefined());
+    abort.abort();
+    resolveStart!();
+    await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
+  });
+
+  it('errors the stream when start() fails', async () => {
+    const response = sseResponse(new Request('http://127.0.0.1/stream'), async () => {
+      throw new Error('boom');
+    });
+    const reader = response.body!.getReader();
+    await expect(readUntil(reader, 'never')).rejects.toThrow('boom');
+  });
 });

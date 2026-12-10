@@ -39,7 +39,48 @@ describe('CardInput', () => {
   });
 });
 
+describe('strict fields', () => {
+  it('rejects an unknown card or content field', () => {
+    expect(CardInput.safeParse(card({ type: 'kpi', value: 1 }, { color: 'red' })).success).toBe(false);
+    expect(CardInput.safeParse(card({ type: 'kpi', value: 1, trend: 'up' })).success).toBe(false);
+  });
+
+  it.each(['javascript:alert(1)', 'file:///etc/passwd', '//evil.example'])('rejects the list link %s', (href) => {
+    expect(CardInput.safeParse(card({ type: 'list', items: [{ label: 'x', href }] })).success).toBe(false);
+  });
+
+  it.each(['https://example.com', '/b/main', '#top'])('accepts the list link %s', (href) => {
+    expect(CardInput.safeParse(card({ type: 'list', items: [{ label: 'x', href }] })).success).toBe(true);
+  });
+});
+
+const chart = (extra: Record<string, unknown>) => card({ type: 'chart', kind: 'line', x: 'day', series: [{ key: 'v' }], data: [{ day: 'lun', v: 1 }], ...extra });
+
+describe('chart', () => {
+  it('accepts keys present in the data', () => {
+    expect(CardInput.safeParse(chart({})).success).toBe(true);
+  });
+
+  it('names a key missing from every row', () => {
+    const result = CardInput.safeParse(chart({ x: 'date' }));
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toContain('"date"');
+  });
+
+  it('requires exactly one series for a pie', () => {
+    const result = CardInput.safeParse(chart({ kind: 'pie', series: [{ key: 'v' }, { key: 'v' }] }));
+    expect(result.error?.issues[0]?.message).toContain('exactly one series');
+  });
+});
+
 describe('Board', () => {
+  it('rejects duplicate card ids', () => {
+    const at = '2026-01-01T00:00:00Z';
+    const c = { ...card({ type: 'markdown', markdown: 'x' }), updatedAt: at };
+    const result = Board.safeParse({ id: 'main', title: 'Main', columns: 12, sections: [], cards: [c, c], createdAt: at, updatedAt: at, version: 1 });
+    expect(result.error?.issues[0]?.message).toContain('Duplicate card ids: c1');
+  });
+
   it('requires the server-managed fields', () => {
     expect(Board.safeParse({ id: 'main', title: 'Main', columns: 12, sections: [], cards: [] }).success).toBe(false);
   });

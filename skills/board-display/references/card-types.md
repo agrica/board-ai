@@ -2,13 +2,13 @@
 
 Every card has the same envelope, then a `content` object whose `type` picks the renderer.
 
-```json
+```jsonc
 {
   "id": "build-status",          // stable slug, reuse it to update the card
   "title": "Build",              // 2-5 words
   "subtitle": "main branch",     // optional
   "section": "health",           // optional, declared with board_configure
-  "span": 4,                     // 1-12 columns, default 4
+  "span": 4,                     // 1 to the board's columns (12 by default), default 4
   "size": "md",                  // sm | md | lg height hint, default md
   "tone": "success",             // optional: neutral | info | success | warning | error
   "source": "pnpm test",         // optional provenance, shown in the footer
@@ -64,7 +64,7 @@ Formats: `text` (default), `number` (localized), `percent` (0.42 → 42 %), `dat
 { "type": "list", "items": [
   { "label": "Fix login redirect", "description": "#482 · review requested", "meta": "2 h", "status": "warning", "href": "https://example.com/pr/482" } ] }
 ```
-`ordered: true` numbers the items.
+`ordered: true` numbers the items. `href` must be `http(s)://…`, `/path` or `#anchor`.
 
 ## chart
 
@@ -73,7 +73,7 @@ Formats: `text` (default), `number` (localized), `percent` (0.42 → 42 %), `dat
   "series": [ { "key": "p50", "label": "p50" }, { "key": "p95", "label": "p95" } ],
   "data": [ { "day": "Mon", "p50": 42, "p95": 160 }, { "day": "Tue", "p50": 45, "p95": 171 } ] }
 ```
-`kind`: `line` (trends), `area` (volumes, use `stacked` for parts of a whole), `bar` (comparisons, `stacked` allowed), `pie` (one series, at most ~6 slices). Use `size: "lg"` and `span` ≥ 6 for readable charts.
+`x` and every series `key` must be fields of the `data` rows. `kind`: `line` (trends), `area` (volumes, use `stacked` for parts of a whole), `bar` (comparisons, `stacked` allowed), `pie` (exactly one series, at most ~6 slices). Use `size: "lg"` and `span` ≥ 6 for readable charts.
 
 ## timeline
 

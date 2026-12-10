@@ -10,20 +10,27 @@ import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
 import { useEffect, useState } from 'react';
 import type { BoardSummary } from '@/lib/board/schema';
+import { type Live, LiveIndicator, liveAfterError } from './live';
 
 const CONNECT = 'claude mcp add --transport http board http://127.0.0.1:3333/api/mcp';
 
 export function HomeView({ initial }: { initial: BoardSummary[] }) {
   const [boards, setBoards] = useState(initial);
+  const [live, setLive] = useState<Live>('connecting');
 
   useEffect(() => {
     const source = new EventSource('/api/boards/stream');
-    source.addEventListener('boards', (event) => setBoards(JSON.parse((event as MessageEvent<string>).data) as BoardSummary[]));
+    source.addEventListener('open', () => setLive('live'));
+    source.addEventListener('error', () => setLive(liveAfterError(source)));
+    source.addEventListener('boards', (event) => {
+      setBoards(JSON.parse((event as MessageEvent<string>).data) as BoardSummary[]);
+      setLive('live');
+    });
     return () => source.close();
   }, []);
 
   return (
-    <AppShell topNav={<TopNav heading={<TopNavHeading heading="Board AI" headingHref="/" subheading="Tableaux locaux pilotés par MCP" />} />} height="auto" variant="surface">
+    <AppShell topNav={<TopNav heading={<TopNavHeading heading="Board AI" headingHref="/" subheading="Tableaux locaux pilotés par MCP" />} endContent={<LiveIndicator live={live} />} />} height="auto" variant="surface">
       <VStack gap={6} padding={6} maxWidth={960}>
         <VStack gap={1}>
           <Heading level={1}>Boards</Heading>

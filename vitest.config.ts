@@ -20,7 +20,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.{ts,tsx}'],
-      exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/app/**'],
+      exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/app/**/*.tsx', 'src/app/**/*.css'],
       reporter: ['text', 'lcov', 'json-summary'],
       thresholds: { lines: 90, functions: 90, branches: 80, statements: 90 },
     },

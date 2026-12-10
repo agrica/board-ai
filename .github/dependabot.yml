@@ -6,8 +6,13 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 10
+    # A few days' delay lets a compromised or broken release be pulled before it reaches main.
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
     groups:
-      # One PR for every minor/patch bump keeps the queue short; majors stay separate.
+      # One PR for every minor/patch bump keeps the queue short. Majors are left out so each
+      # gets its own PR: a breaking upgrade can then be reverted alone.
       minor-and-patch:
         update-types: [minor, patch]
     labels: [dependencies]
@@ -17,6 +22,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 3
     groups:
       actions:
         patterns: ['*']

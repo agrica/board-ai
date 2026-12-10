@@ -1,9 +1,10 @@
 import 'server-only';
 import path from 'node:path';
-import { McpServer, ResourceTemplate, type CallToolResult } from '@modelcontextprotocol/server';
+import { McpServer, ResourceNotFoundError, ResourceTemplate, type CallToolResult } from '@modelcontextprotocol/server';
 import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
 import * as z from 'zod';
-import { CardInput, Id, SectionDef, Tone, type BoardT } from '@/lib/board/schema';
+import pkg from '../../../package.json' with { type: 'json' };
+import { BoardSettings, CARD_TYPES, CardInput, Id, type BoardT } from '@/lib/board/schema';
 import {
   BoardError,
   clearBoard,
@@ -17,7 +18,8 @@ import {
   removeCards,
 } from '@/lib/board/store';
 
-export const BOARD_URL = (process.env.BOARD_PUBLIC_URL ?? 'http://127.0.0.1:3333').replace(/\/$/, '');
+// Tool results hand this URL to the model, so it must follow PORT when the release server is moved.
+export const BOARD_URL = (process.env.BOARD_PUBLIC_URL ?? `http://127.0.0.1:${process.env.PORT ?? 3333}`).replace(/\/$/, '');
 export const SKILLS_DIR = path.join(process.cwd(), 'skills');
 
 const INSTRUCTIONS = `board-ai drives a local information board shown in the user's browser at ${BOARD_URL}.
@@ -27,10 +29,18 @@ Typical flow: board_configure (title, sections) → board_put_cards (batch) → 
 type SkillCatalog = Awaited<ReturnType<typeof loadSkills>>;
 const g = globalThis as typeof globalThis & { __boardSkills?: Promise<SkillCatalog> };
 
-/** The skills catalog is scanned once per process (and kept across dev hot reloads). */
+/**
+ * The skills catalog is scanned once per process in production. In dev it is rescanned on each
+ * request so SKILL.md edits show up without a restart. A failed scan is not kept, so fixing the
+ * folder is enough to recover.
+ */
 export function getSkills(): Promise<SkillCatalog> {
+  if (process.env.NODE_ENV !== 'production') g.__boardSkills = undefined;
   g.__boardSkills ??= loadSkills(SKILLS_DIR, {
     onWarning: ({ path: p, message }) => console.error(`[board] skill ${p}: ${message}`),
+  }).catch((error: unknown) => {
+    g.__boardSkills = undefined;
+    throw error;
   });
   return g.__boardSkills;
 }
@@ -63,10 +73,14 @@ async function guard(run: () => Promise<CallToolResult>): Promise<CallToolResult
   }
 }
 
+// Reads and additive writes default to "main"; destructive tools require the id, so a forgotten
+// parameter can never clear the user's main board.
 const boardParam = Id.default('main').describe('Board id (one JSON file per board). Default "main".');
+const targetBoard = Id.describe('Board id (required: this tool removes data).');
+const clearable = <S extends z.ZodType>(schema: S, what: string) => schema.nullable().optional().describe(`null removes the ${what}.`);
 
 export async function createBoardServer(): Promise<McpServer> {
-  const server = new McpServer({ name: 'board-ai', title: 'Board AI', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: 'board-ai', title: 'Board AI', version: pkg.version }, { instructions: INSTRUCTIONS });
   (await getSkills()).attach(server);
 
   server.registerTool(
@@ -108,13 +122,10 @@ export async function createBoardServer(): Promise<McpServer> {
       title: 'Create or configure a board',
       description:
         'Create a board if missing, or update its title, subtitle, grid columns and sections. ' +
-        '"sections" replaces the whole ordered list of sections (cards of a removed section move to the top group). Open the returned URL to show the board.',
-      inputSchema: z.object({
+        '"sections" REPLACES the whole ordered list: omitted sections are deleted and their cards move to the top group. Open the returned URL to show the board.',
+      inputSchema: BoardSettings.partial().extend({
         board: boardParam,
-        title: z.string().min(1).max(120).optional(),
-        subtitle: z.string().max(300).nullable().optional().describe('null removes the subtitle.'),
-        columns: z.number().int().min(1).max(12).optional().describe('Grid columns, default 12. Card spans are relative to this.'),
-        sections: z.array(SectionDef).max(30).optional().describe('Ordered sections (groups of cards with a heading).'),
+        subtitle: BoardSettings.shape.subtitle.unwrap().nullable().optional().describe('null removes the subtitle.'),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -130,8 +141,8 @@ export async function createBoardServer(): Promise<McpServer> {
     {
       title: 'Add or replace cards',
       description:
-        'Add cards, or replace cards that have the same id (in place, keeping their position). Creates the board if missing. ' +
-        'Send several cards in one call. Content types: kpi, markdown, table, list, status, progress, chart, metadata, code, alert, timeline; ' +
+        'Add cards, or overwrite cards that have the same id (in place, keeping their position). Creates the board if missing. ' +
+        `Send several cards in one call. Content types: ${CARD_TYPES.join(', ')}; ` +
         'see the board-display skill for each schema and layout advice.',
       inputSchema: z.object({
         board: boardParam,
@@ -152,18 +163,19 @@ export async function createBoardServer(): Promise<McpServer> {
       title: 'Update part of a card',
       description:
         'Change some fields of one card without resending it: title, subtitle, tone, span, size, section, source, and/or a shallow merge into its content ' +
-        '(e.g. {"content": {"value": 42, "delta": {...}}} on a kpi). Content arrays (rows, items, data) are replaced, not merged. The card type cannot change.',
-      inputSchema: z.object({
+        '(e.g. {"content": {"value": 42, "delta": {...}}} on a kpi). null removes a field (subtitle, tone, section, source, or a content key). ' +
+        'Content arrays (rows, items, data) are replaced, not merged. Unknown fields are rejected. The card type cannot change.',
+      inputSchema: CardInput.pick({ title: true, span: true, size: true }).partial().extend({
         board: boardParam,
         card: Id.describe('Id of the card to update.'),
-        title: z.string().min(1).max(120).optional(),
-        subtitle: z.string().max(200).optional(),
-        section: Id.optional(),
-        span: z.number().int().min(1).max(12).optional(),
-        size: z.enum(['sm', 'md', 'lg']).optional(),
-        tone: Tone.optional(),
-        source: z.string().max(200).optional(),
-        content: z.record(z.string(), z.unknown()).optional().describe('Fields merged into the card content (same schema as its type).'),
+        subtitle: clearable(CardInput.shape.subtitle.unwrap(), 'subtitle'),
+        section: clearable(Id, 'section (the card moves to the top group)'),
+        tone: clearable(CardInput.shape.tone.unwrap(), 'tone'),
+        source: clearable(CardInput.shape.source.unwrap(), 'source'),
+        content: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe('Fields merged into the card content (same schema as its type); a null value removes that field.'),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -194,7 +206,7 @@ export async function createBoardServer(): Promise<McpServer> {
     {
       title: 'Remove cards',
       description: 'Remove cards by id from a board.',
-      inputSchema: z.object({ board: boardParam, cards: z.array(Id).min(1) }),
+      inputSchema: z.object({ board: targetBoard, cards: z.array(Id).min(1) }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ board, cards }) =>
@@ -209,7 +221,7 @@ export async function createBoardServer(): Promise<McpServer> {
     {
       title: 'Clear a board',
       description: 'Remove every card of a board (and its sections unless keepSections is true). The board itself and its title stay.',
-      inputSchema: z.object({ board: boardParam, keepSections: z.boolean().default(true) }),
+      inputSchema: z.object({ board: targetBoard, keepSections: z.boolean().default(true) }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ board, keepSections }) =>
@@ -240,8 +252,9 @@ export async function createBoardServer(): Promise<McpServer> {
     }),
     { title: 'Board state', description: 'Full JSON state of a local board.', mimeType: 'application/json' },
     async (uri, { id }) => {
-      const board = await getBoard(String(id));
-      if (!board) throw new Error(`Board "${String(id)}" does not exist.`);
+      // Not-found has its own error code, so clients can tell a missing board from a server failure.
+      const board = Id.safeParse(id).success ? await getBoard(String(id)) : null;
+      if (!board) throw new ResourceNotFoundError(uri.href);
       return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(board, null, 2) }] };
     },
   );

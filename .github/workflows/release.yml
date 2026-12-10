@@ -10,7 +10,23 @@ permissions:
   contents: read
 
 jobs:
+  # Fails before the CI runs: a release named after a tag that disagrees with package.json
+  # would ship an archive whose README and version say something else.
+  check-tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag matches package.json version
+        shell: bash
+        run: |
+          expected="v$(node -p "require('./package.json').version")"
+          [ "$expected" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match package.json ($expected)"; exit 1; }
+
   ci:
+    needs: check-tag
     uses: ./.github/workflows/ci.yml
 
   release:
@@ -19,24 +35,38 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # No dependency cache here: a cache entry written by another workflow run could end up
+      # inside the published archive.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node || '24' }}
-          cache: pnpm
+          node-version: '24'
       - run: pnpm install --frozen-lockfile --config.node-linker=hoisted
       - run: pnpm build
-      - name: Package
+      - run: node scripts/package-release.mjs "$GITHUB_REF_NAME"
+      - name: Smoke test the release folder
+        shell: bash
+        run: bash scripts/smoke.sh "release/board-ai-$GITHUB_REF_NAME"
+      - name: Archive
+        shell: bash
         run: |
-          node scripts/package-release.mjs "$GITHUB_REF_NAME"
           cd release
           tar -czf "board-ai-$GITHUB_REF_NAME.tar.gz" "board-ai-$GITHUB_REF_NAME"
           zip -qr "board-ai-$GITHUB_REF_NAME.zip" "board-ai-$GITHUB_REF_NAME"
           sha256sum board-ai-*.tar.gz board-ai-*.zip > SHA256SUMS.txt
+      # Lets users check an archive was built by this workflow from this tag:
+      # gh attestation verify <file> -R jmorille/board-ai
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release/board-ai-*.tar.gz
+            release/board-ai-*.zip
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
