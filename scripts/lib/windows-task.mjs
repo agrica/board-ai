@@ -324,7 +324,7 @@ export async function windowsTask({ action, node, cli, env = {}, force = false, 
   if (!wanted) return { ok: false, lines: [`${label}: ${wantedError.message}`] };
   const npx = viaNpx(cli, env);
   // A git checkout has no server.js next to bin/ (only a release does): the task would fail at every logon.
-  if (!npx && !exists(path.win32.join(path.win32.dirname(cli), 'server.js')) && !force) {
+  if (!npx && !exists(path.join(path.dirname(cli), 'server.js')) && !force) {
     failed(`${label}: no server.js next to ${cli}: the board would not start. Run it from a release (npx or an unpacked board-ai.tgz), or pass --force.`);
     return { ok, lines };
   }

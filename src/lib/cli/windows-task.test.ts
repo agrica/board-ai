@@ -87,7 +87,7 @@ describe('Windows command lines', () => {
 
   it('runs the launcher of a release or checkout with node, hidden behind a headless conhost', () => {
     const words = launchCommand({ node: 'C:\\node\\node.exe', cli: 'C:\\apps\\board ai\\board.mjs', env: {} });
-    expect(words).toEqual(['C:\\node\\node.exe', path.join('C:\\apps\\board ai', 'bin', 'board-ai.mjs'), '--no-open']);
+    expect(words).toEqual(['C:\\node\\node.exe', 'C:\\apps\\board ai\\bin\\board-ai.mjs', '--no-open']);
     expect(taskAction(['C:\\node\\node.exe', 'C:\\a b\\x.mjs', '--no-open'], ENV)).toEqual({ command: CONHOST, arguments: '--headless C:\\node\\node.exe "C:\\a b\\x.mjs" --no-open' });
     expect(taskAction([], {}).command).toBe('C:\\Windows\\System32\\conhost.exe');
   });
