@@ -221,6 +221,18 @@ describe('live updates', () => {
     expect((await ctx.store.getBoard('main'))?.title).toBe('Edited by hand');
   });
 
+  it('gives a card edited by hand a new updatedAt so the page redraws it', async () => {
+    const board = await ctx.store.putCards('main', [kpi('a', 1)]);
+    const onBoard = vi.fn<(board: BoardT | null) => void>();
+    ctx.store.subscribe('main', onBoard);
+    const edited = { ...board, cards: [{ ...board.cards[0]!, content: { type: 'kpi', value: 2 } }] };
+    await writeFile(path.join(ctx.dir, 'main.json'), JSON.stringify(edited));
+    await vi.waitFor(() => expect(onBoard).toHaveBeenCalled(), { timeout: 5000 });
+    const pushed = onBoard.mock.calls[0]![0]!;
+    expect(pushed.cards[0]?.content).toEqual({ type: 'kpi', value: 2 });
+    expect(pushed.cards[0]?.updatedAt).not.toBe(board.cards[0]?.updatedAt);
+  });
+
   it('does not echo its own writes back through the watcher', async () => {
     await ctx.store.listBoards(); // starts the watcher
     const onBoard = vi.fn<(board: BoardT | null) => void>();

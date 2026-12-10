@@ -383,6 +383,14 @@ function reload(id: string) {
     if (raw === null && !state.cache.get(id)) return;
     try {
       const board = raw === null ? null : parseBoard(id, raw);
+      // The UI memoizes cards on updatedAt; a hand edit rarely touches it, so mark changed cards
+      // (in memory only: rewriting the file would trigger the watcher again).
+      const previous = new Map((state.cache.get(id)?.cards ?? []).map((c) => [c.id, c]));
+      const at = now();
+      for (const card of board?.cards ?? []) {
+        const before = previous.get(card.id);
+        if (before && before.updatedAt === card.updatedAt && JSON.stringify(before) !== JSON.stringify(card)) card.updatedAt = at;
+      }
       state.cache.set(id, board);
       if (raw === null) state.written.delete(id);
       else state.written.set(id, raw);
