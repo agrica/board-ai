@@ -48,7 +48,7 @@ Chaque release est publiée sur **GitHub Packages** sous le nom `@jmorille/board
 
 ```bash
 npx -y @jmorille/board-ai                 # démarre sur http://127.0.0.1:3333 et ouvre le navigateur
-npx -y @jmorille/board-ai@0.1.1          # une version précise
+npx -y @jmorille/board-ai@0.1.2          # une version précise
 ```
 
 Sans jeton, la même archive est jointe à chaque release GitHub (`board-ai.tgz`) et npx la lance directement depuis son adresse :

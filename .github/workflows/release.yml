@@ -161,5 +161,6 @@ jobs:
       - name: Publish to GitHub Packages
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
-        run: npm publish release/board-ai.tgz --ignore-scripts
+        # ./ makes it a file: "release/board-ai.tgz" alone reads as the GitHub repo release/board-ai.tgz.
+        run: npm publish ./release/board-ai.tgz --ignore-scripts
 
