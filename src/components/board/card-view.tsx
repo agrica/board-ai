@@ -30,6 +30,7 @@ import { LogBody } from './log';
 import { MarkdownText } from './markdown-text';
 import { PromptBody } from './prompt';
 import { QuizBody } from './quiz';
+import { RelativeTime } from './relative-time';
 import { ShowAll, useShowAll } from './show-all';
 import { formatDuration, HEIGHT, isIsoDate, SCROLL_HEIGHT, SERIES_COLORS, STATUS_DOT, TONE_DOT } from './status';
 import { TimelineAxis } from './timeline-axis';
@@ -332,7 +333,7 @@ function StatusBody({ card, content, size, label, ctx }: { card: string; content
             description={item.detail}
             endContent={
               <HStack gap={3} align="center">
-                {item.updatedAt ? <Timestamp value={item.updatedAt} format="relative_short" isLive /> : null}
+                {item.updatedAt ? <RelativeTime value={item.updatedAt} isCompact /> : null}
                 <StatusLabel status={item.status} isPulsing={item.status === 'error' && !findAck(ctx.acks, card, item.label)} />
                 {ACKABLE.has(item.status) ? (
                   <AckControl ack={findAck(ctx.acks, card, item.label)} onAck={ctx.onAck ? () => ctx.onAck!(item.label) : undefined} isWall={ctx.isWall} what={item.label} />
@@ -683,7 +684,7 @@ function CardViewImpl({ card, board, acks, onAck, isWall = false, hasAnchor = tr
           <HStack gap={1.5} align="center">
             {/* The dot pulses only where motion is allowed: StatusDot honors prefers-reduced-motion itself. */}
             {isJustUpdated ? <StatusDot variant="accent" label={t.updated} tooltip={t.updated} isPulsing /> : null}
-            <Timestamp value={card.updatedAt} format="relative_short" isLive />
+            <RelativeTime value={card.updatedAt} isCompact />
           </HStack>
         </HStack>
       </VStack>

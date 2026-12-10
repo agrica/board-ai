@@ -12,7 +12,6 @@ import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Selector } from '@astryxdesign/core/Selector';
 import { Text } from '@astryxdesign/core/Text';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { useState, type FormEvent } from 'react';
 import type { z } from 'zod';
 import type { PromptAnswerValuesT, PromptContent } from '@/lib/board/schema';
@@ -22,6 +21,7 @@ import { type Messages, messagesFor } from '@/lib/i18n/messages';
 import { useFormatters, useMessages } from '@/lib/i18n/react';
 import { MarkdownText } from './markdown-text';
 import { ACTION_HEADERS } from './action-headers';
+import { RelativeTime } from './relative-time';
 
 type Prompt = z.infer<typeof PromptContent>;
 type Field = Prompt['fields'][number];
@@ -75,7 +75,7 @@ function AnswerView({ fields, answer }: { fields: Field[]; answer: Answer | unde
     <VStack gap={2}>
       <HStack gap={2} align="center">
         <Text weight="semibold">{t.sent}</Text>
-        {answer ? <Timestamp value={answer.at} format="relative_short" /> : null}
+        {answer ? <RelativeTime value={answer.at} isCompact isLive={false} /> : null}
       </HStack>
       {answer ? (
         <MetadataList columns="single">

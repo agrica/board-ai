@@ -6,10 +6,10 @@ import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { VStack } from '@astryxdesign/core/Layout';
 import { List, ListItem } from '@astryxdesign/core/List';
 import { Heading, Text } from '@astryxdesign/core/Text';
-import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
 import { ThemeMenu } from './theme-mode';
 import { InstallButton } from './install-button';
+import { RelativeTime } from './relative-time';
 import { HStack } from '@astryxdesign/core/Layout';
 import { useEffect, useState } from 'react';
 import type { BoardSummary } from '@/lib/board/schema';
@@ -67,7 +67,7 @@ export function HomeView({ initial, workspaces = [] }: { initial: BoardSummary[]
                 href={`/b/${b.id}`}
                 label={b.title}
                 description={`${b.subtitle ? `${b.subtitle} · ` : ''}${t.cardCount(b.cardCount)} · ${b.id}`}
-                endContent={<Timestamp value={b.updatedAt} format="relative" isLive />}
+                endContent={<RelativeTime value={b.updatedAt} />}
               />
             ))}
           </List>

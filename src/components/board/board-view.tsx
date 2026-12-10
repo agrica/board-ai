@@ -12,7 +12,6 @@ import { HStack, VStack } from '@astryxdesign/core/Layout';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
 import { useRouter } from 'next/navigation';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -29,6 +28,7 @@ import { ThemeMenu } from './theme-mode';
 import { type Filter, isFiltering, isProblem, matches, MAX_TIMER_MS, readFilter, staleAt, writeFilter } from './filter';
 import { blockSpan, groupOf, toBlocks } from './groups';
 import { LiveIndicator } from './live';
+import { RelativeTime } from './relative-time';
 import { useBoardStream } from './use-board-stream';
 import { useAcks } from './use-feedback';
 import { useHashTarget, useScrollToTarget } from './use-hash-target';
@@ -343,7 +343,7 @@ export function BoardView({
   // A board that exists but cannot be read is not missing: the empty state would wrongly invite creating it.
   const isEmpty = board ? board.cards.length === 0 && board.sections.length === 0 : !failure;
   const title = board?.title ?? id;
-  const stamp = board ? <Timestamp value={board.updatedAt} format="relative" isLive /> : null;
+  const stamp = board ? <RelativeTime value={board.updatedAt} /> : null;
   const from = params.from && ID_PATTERN.test(params.from) && params.from !== id ? params.from : undefined;
 
   const offlineBanner =

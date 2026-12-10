@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatSince, formatters } from './format';
+import { compactRelativeFormat, FUTURE_SKEW_MS, formatSince, formatters, hasWordedNarrowRelative, notAhead } from './format';
 import { resolveLocale } from './locale';
 import { DEFAULT_LOCALE, isLocale, LOCALES, MESSAGES, messagesFor } from './messages';
 
@@ -77,5 +77,25 @@ describe('formatters', () => {
     expect(formatSince(new Date(2026, 11, 9, 14, 5).toISOString(), now, 'en')).toBe('12/09 02:05 PM');
     expect(formatters('en').shortDay.format(now)).toBe('Dec 10');
     expect(formatters('fr').full.format(now)).toContain('2026');
+  });
+});
+
+describe('relative stamps', () => {
+  it('keeps the narrow form where it is worded, the long one where CLDR prints a bare sign', () => {
+    // French narrow is "-13 h" / "+3 min": shown in a card footer it read as a negative duration.
+    expect(new Intl.RelativeTimeFormat('fr-FR', { style: 'narrow' }).format(-13, 'hour')).toBe('-13 h');
+    expect(hasWordedNarrowRelative('fr')).toBe(false);
+    expect(compactRelativeFormat('fr')).toBe('relative');
+    expect(hasWordedNarrowRelative('en')).toBe(true);
+    expect(compactRelativeFormat('en')).toBe('relative_short');
+  });
+
+  it('reads a stamp slightly ahead of the clock as now, and leaves past or far-future ones alone', () => {
+    const now = Date.parse('2026-12-10T10:00:00.000Z');
+    expect(notAhead('2026-12-10T10:02:00.000Z', now)).toBe('2026-12-10T10:00:00.000Z');
+    expect(notAhead(new Date(now + FUTURE_SKEW_MS).toISOString(), now)).toBe('2026-12-10T10:00:00.000Z');
+    expect(notAhead('2026-12-10T09:00:00.000Z', now)).toBe('2026-12-10T09:00:00.000Z');
+    expect(notAhead('2026-12-10T12:00:00.000Z', now)).toBe('2026-12-10T12:00:00.000Z');
+    expect(notAhead('pas une date', now)).toBe('pas une date');
   });
 });
