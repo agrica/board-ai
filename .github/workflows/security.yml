@@ -1,0 +1,52 @@
+name: Security
+
+# CVE checks on the dependencies:
+# - pnpm audit against the GitHub advisory database, on every push to main, every PR and daily,
+#   so a CVE published for a dependency already on main shows up without waiting for a change;
+# - dependency-review on PRs: refuses a PR that adds or upgrades to a vulnerable version.
+# Dependabot security updates (enabled in the repo settings) open the fixing PRs, which then
+# auto-merge once "CI OK" is green (dependabot-automerge.yml).
+# Not a required check on purpose: a CVE with no fixed version yet would otherwise block every
+# merge, including unrelated ones.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: pnpm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # Reads the lockfile only: no install, so no dependency code runs here.
+      # Fails on high and critical advisories; lower ones are listed in the log.
+      - name: Audit the lockfile
+        run: pnpm audit --audit-level high
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: on-failure
