@@ -66,9 +66,9 @@ jobs:
           tar -czf "board-ai-$GITHUB_REF_NAME.tar.gz" "board-ai-$GITHUB_REF_NAME"
           zip -qr "board-ai-$GITHUB_REF_NAME.zip" "board-ai-$GITHUB_REF_NAME"
           # The npx package: a fixed asset name, so .../releases/latest/download/board-ai.tgz always
-          # names the newest release. Distribution stays on GitHub: nothing is published to npm.
+          # names the newest release. The same file is published to GitHub Packages (npm-publish).
           npm pack "./board-ai-$GITHUB_REF_NAME" --pack-destination .
-          mv board-ai-*.tgz board-ai.tgz
+          mv jmorille-board-ai-*.tgz board-ai.tgz
           sha256sum board-ai-*.tar.gz board-ai-*.zip board-ai.tgz > SHA256SUMS.txt
       # Runs the package the way users will (npx on the tarball) with its data in a temporary folder,
       # and checks the board answers on loopback before anything is published.
@@ -133,4 +133,33 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" release/board-ai-*.tar.gz release/board-ai-*.zip release/board-ai.tgz release/SHA256SUMS.txt \
             --title "Board AI $GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  # Publishes the very tarball attached to the release to GitHub Packages (npm registry) as
+  # @jmorille/board-ai. Checks out nothing and runs no project code: --ignore-scripts, and the
+  # package.json written by package-release.mjs has no scripts anyway.
+  npm-publish:
+    needs: github-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Check the archives against their checksums
+        shell: bash
+        run: cd release && sha256sum -c SHA256SUMS.txt
+      # registry-url makes setup-node write a user-level .npmrc that reads NODE_AUTH_TOKEN.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          registry-url: https://npm.pkg.github.com
+          scope: '@jmorille'
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: npm publish release/board-ai.tgz --ignore-scripts
 

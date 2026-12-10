@@ -6,6 +6,16 @@ Tableau d'affichage local que Claude (ou tout client MCP) remplit en direct : in
 
 ## Démarrer
 
+Le plus rapide, sans cloner le dépôt ni rien configurer (Node.js 24 ou plus récent) :
+
+```bash
+npx -y https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz
+```
+
+Le board démarre sur http://127.0.0.1:3333 et s'ouvre dans le navigateur ; ses données vont dans `%LOCALAPPDATA%\board-ai` (Windows) ou `~/.local/share/board-ai`. Déclarez-le ensuite à Claude avec `claude mcp add --transport http board http://127.0.0.1:3333/api/mcp`. Les autres façons de lancer le paquet (GitHub Packages, version figée, options) sont dans [Avec npx](#avec-npx).
+
+### Depuis le dépôt
+
 Prérequis : pnpm et Node.js 24 ou plus récent (`engines` dans `package.json` ; la CI teste Node 24 sous Linux et Windows, et Node 26). Navigateurs : versions récentes uniquement, Chrome et Edge 123+, Firefox 128+ (ESR), Safari 17.4+ (`browserslist` dans `package.json`, que Next.js suit pour compiler l'interface ; les versions plus anciennes ne sont pas testées).
 
 ```bash
@@ -29,7 +39,19 @@ gh attestation verify board-ai-vX.Y.Z.zip -R jmorille/board-ai
 
 ### Avec npx
 
-Chaque release GitHub contient aussi `board-ai.tgz`, un paquet que npx sait lancer directement : une seule commande suffit (Node.js 24 ou plus récent), sans compte ni registre npm (rien n'est publié sur npm, tout reste sur GitHub) :
+Chaque release est publiée sur **GitHub Packages** sous le nom `@jmorille/board-ai` (Node.js 24 ou plus récent). GitHub Packages demande un jeton même pour un paquet public : mettez une fois dans votre `~/.npmrc` utilisateur (jamais dans un fichier de projet) un jeton GitHub qui a le droit `read:packages` :
+
+```
+@jmorille:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=VOTRE_JETON_GITHUB
+```
+
+```bash
+npx -y @jmorille/board-ai                 # démarre sur http://127.0.0.1:3333 et ouvre le navigateur
+npx -y @jmorille/board-ai@0.1.1          # une version précise
+```
+
+Sans jeton, la même archive est jointe à chaque release GitHub (`board-ai.tgz`) et npx la lance directement depuis son adresse :
 
 ```bash
 npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz                        # démarre sur http://127.0.0.1:3333 et ouvre le navigateur

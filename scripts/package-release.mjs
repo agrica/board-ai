@@ -68,7 +68,8 @@ await writeFile(
   path.join(out, 'package.json'),
   JSON.stringify(
     {
-      name: 'board-ai',
+      // Scoped to the repository owner: GitHub Packages only accepts that scope (npx @jmorille/board-ai).
+      name: '@jmorille/board-ai',
       version: npmVersion,
       description: project.description,
       license: project.license,
@@ -77,6 +78,7 @@ await writeFile(
       bin: { 'board-ai': 'bin/board-ai.mjs' },
       engines: project.engines,
       ...(repository && { repository }),
+      publishConfig: { registry: 'https://npm.pkg.github.com', access: 'public' },
       dependencies,
       bundleDependencies: Object.keys(dependencies),
     },
