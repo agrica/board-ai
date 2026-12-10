@@ -68,7 +68,9 @@ jobs:
       # Flat node_modules: the standalone bundle then holds plain files, no pnpm symlinks.
       # Set in pnpm-workspace.yaml, not as an install flag: pnpm 12 checks node_modules before `pnpm build`
       # and reinstalls it with the configured (isolated) linker when only the install command said hoisted.
-      - run: printf '\nnodeLinker: hoisted\n' >> pnpm-workspace.yaml
+      # A block scalar: the ": " inside the printf text would end a plain YAML scalar.
+      - run: |
+          printf '\nnodeLinker: hoisted\n' >> pnpm-workspace.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: node scripts/package-release.mjs ci
