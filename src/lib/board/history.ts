@@ -196,9 +196,10 @@ function open(): HistoryState {
         'INSERT OR REPLACE INTO board_history (board, version, saved_at, reason, title, card_count, codec, data, bytes, raw_bytes, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ),
       sizeOf: db.prepare('SELECT bytes FROM board_history WHERE board = ? AND version = ?'),
-      // A range delete on the primary key: no NOT IN over the board's whole history.
+      // A range delete on the primary key: no NOT IN over the board's whole history. Plain "?" only:
+      // node:sqlite on Node 22.13 fails numbered parameters (?1) with "column index out of range".
       trim: db.prepare(
-        'DELETE FROM board_history WHERE board = ?1 AND version <= (SELECT version FROM board_history WHERE board = ?1 ORDER BY version DESC LIMIT 1 OFFSET ?2) RETURNING bytes',
+        'DELETE FROM board_history WHERE board = ? AND version <= (SELECT version FROM board_history WHERE board = ? ORDER BY version DESC LIMIT 1 OFFSET ?) RETURNING bytes',
       ),
       evict: db.prepare(
         'DELETE FROM board_history WHERE rowid IN (SELECT rowid FROM board_history WHERE NOT (board = ? AND version = ?) ORDER BY saved_at LIMIT 1) RETURNING bytes',
@@ -213,7 +214,7 @@ function open(): HistoryState {
       // enough every version of it goes. Expiring only that row would keep the older ones forever
       // while losing the one worth restoring. A board created again has a newer 'write' row on top.
       expire: db.prepare(
-        "DELETE FROM board_history WHERE board IN (SELECT board FROM board_history h WHERE reason = 'delete' AND saved_at < ?1 AND version = (SELECT MAX(version) FROM board_history WHERE board = h.board))",
+        "DELETE FROM board_history WHERE board IN (SELECT board FROM board_history h WHERE reason = 'delete' AND saved_at < ? AND version = (SELECT MAX(version) FROM board_history WHERE board = h.board))",
       ),
       total: db.prepare('SELECT COUNT(*) AS versions, COALESCE(SUM(bytes), 0) AS bytes FROM board_history'),
     };
@@ -266,7 +267,7 @@ export function recordVersion(board: BoardT, reason: HistoryEntry['reason'], aut
     author ?? null,
   );
   h.total += data.length - Number(replaced?.bytes ?? 0);
-  h.total -= sum(h.stmt.trim.all(key, HISTORY_LIMIT));
+  h.total -= sum(h.stmt.trim.all(key, key, HISTORY_LIMIT));
   // The version just saved is never evicted: it is the one a user is most likely to want back.
   while (h.total > h.maxBytes) {
     const removed = h.stmt.evict.all(key, board.version);

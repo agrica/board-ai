@@ -62,7 +62,9 @@ describe('templates', () => {
   it('finds the folder next to a release or at the repository root', () => {
     expect(templatesDir()).toBe(DIR);
     expect(templatesDir(['/does/not/exist', DIR])).toBe(DIR);
-    expect(templatesDir(['/a', '/b'])).toBe('/b');
+    // Names no machine has: on a GitHub Windows runner "/a" is D:\a, the workspace root, and exists.
+    const none = (n: number) => path.join(DIR, 'missing-' + n);
+    expect(templatesDir([none(1), none(2)])).toBe(none(2));
   });
 
   it('uses the ids of the recipe each persona prompt follows', async () => {

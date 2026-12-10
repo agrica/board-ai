@@ -2,7 +2,7 @@
 
 import { VStack } from '@astryxdesign/core/Layout';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { z } from 'zod';
 import { isoTime, type TimelineContent } from '@/lib/board/schema';
 import { SCROLL_HEIGHT, SERIES_COLORS, STATUS_COLOR, STATUS_LABEL } from './status';
@@ -87,6 +87,16 @@ export function layoutEvents(events: readonly Event[], msPerUnit: number): { lan
   return { lanes, rows: ends.map((r) => r.length), placed };
 }
 
+const noSubscribe = () => () => {};
+/**
+ * False while the server renders and while the client hydrates, true afterwards (and at once in a
+ * client-only render). Tick labels and event dates are formatted in the viewer's time zone, which the
+ * server does not know: drawing them only on the client avoids a hydration mismatch (React #418).
+ */
+export function useHydrated(): boolean {
+  return useSyncExternalStore(noSubscribe, () => true, () => false);
+}
+
 /** Now, read after mount (the server's clock would not match the first client render) and every 30 s. */
 export function useNow(intervalMs = 30_000): number | null {
   const [now, setNow] = useState<number | null>(null);
@@ -129,6 +139,7 @@ function useWidth<T extends HTMLElement>(fallback: number) {
 
 export function TimelineAxis({ content, size, label }: { content: Timeline; size: keyof typeof SCROLL_HEIGHT; label: string }) {
   const now = useNow();
+  const hydrated = useHydrated();
   const [box, measured] = useWidth<HTMLElement>(WIDTH);
   const width = Math.max(MIN_WIDTH, measured);
   const stamps = content.events.flatMap((e) => [isoTime(e.start ?? e.time), e.end ? isoTime(e.end) : null]).filter((t): t is number => t !== null);
@@ -155,6 +166,8 @@ export function TimelineAxis({ content, size, label }: { content: Timeline; size
     y += count * ROW + PAD;
   }
   const height = y + AXIS;
+  // Same height before hydration, so the card does not jump when the drawing appears.
+  if (!hydrated) return <VStack ref={box} style={{ height, maxHeight: SCROLL_HEIGHT[size] }} />;
   const step = timeStep(hi - lo);
   const ticks: number[] = [];
   // Day steps and longer start at local midnight, so ticks fall on dates rather than on arbitrary hours.

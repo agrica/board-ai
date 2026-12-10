@@ -50,7 +50,8 @@ function statements(): Statements {
     clear: db.prepare('DELETE FROM board_feedback WHERE board = ?'),
     remove: db.prepare('DELETE FROM board_feedback WHERE board = ? AND card = ? AND item = ?'),
     trim: db.prepare(
-      'DELETE FROM board_feedback WHERE board = ?1 AND rowid IN (SELECT rowid FROM board_feedback WHERE board = ?1 ORDER BY at DESC LIMIT -1 OFFSET ?2)',
+      // Plain "?" only: node:sqlite on Node 22.13 fails numbered parameters (?1) with "column index out of range".
+      'DELETE FROM board_feedback WHERE board = ? AND rowid IN (SELECT rowid FROM board_feedback WHERE board = ? ORDER BY at DESC LIMIT -1 OFFSET ?)',
     ),
   };
   state.db = db;
@@ -88,7 +89,7 @@ export function addFeedback(board: string, ack: { card: string; item?: string; k
   const key = workspaceKey(board);
   const { changes } = stmt.add.run(key, ack.card, ack.item ?? '', ack.kind, at);
   if (!Number(changes)) return false;
-  stmt.trim.run(key, FEEDBACK_LIMIT);
+  stmt.trim.run(key, key, FEEDBACK_LIMIT);
   changed(key);
   return true;
 }
