@@ -88,12 +88,14 @@ describe('board_feedback on log lines', () => {
     addFeedback('b', { card: 'log', item: first!, kind: 'ack' });
     addFeedback('b', { card: 'log', item: 'line-00000000', kind: 'ack' });
     const acks = data(await call('board_feedback', { board: 'b' })).acks;
-    expect(acks).toEqual([
+    // Both acks can share a millisecond, so their order is not fixed.
+    expect(acks).toHaveLength(2);
+    expect(acks).toEqual(expect.arrayContaining([
       expect.objectContaining({ item: first, line: { text: 'build failed', level: 'error' } }),
       expect.objectContaining({ item: 'line-00000000', stale: true }),
-    ]);
+    ]));
     const resource = await client.readResource({ uri: 'board://b/feedback' });
-    expect(JSON.parse((resource.contents[0] as { text: string }).text)[0]).toMatchObject({ line: { text: 'build failed' } });
+    expect(JSON.parse((resource.contents[0] as { text: string }).text)).toContainEqual(expect.objectContaining({ line: { text: 'build failed', level: 'error' } }));
   });
 });
 
