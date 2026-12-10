@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CardT } from '@/lib/board/schema';
-import { cardText, isFiltering, isProblem, isStale, matches, normalize, readFilter, staleAt, writeFilter } from './filter';
+import { cardText, isError, isFiltering, isProblem, isStale, matches, normalize, readFilter, staleAt, writeFilter } from './filter';
 
 const card = (content: unknown, extra: Partial<CardT> = {}): CardT =>
   ({ id: 'c', title: 'Carte', updatedAt: '2026-12-10T08:00:00Z', content, ...extra }) as CardT;
@@ -107,4 +107,22 @@ describe('URL state', () => {
     expect(isFiltering({ only: 'all', q: 'x' })).toBe(true);
     expect(isFiltering({ only: 'issues', q: '' })).toBe(true);
   });
+});
+
+describe('isError', () => {
+  it.each([
+    ['an error tone', card({ type: 'kpi', value: 1 }, { tone: 'error' })],
+    ['a critical status', card({ type: 'kpi', value: 1, status: 'critical' })],
+    ['an error log line', card({ type: 'log', lines: [{ text: 'boom', level: 'error' }] })],
+    ['an error status cell', card({ type: 'table', columns: [{ key: 's', header: 'S', format: 'status' }], rows: [{ s: 'error' }] })],
+    ['an item in an error column', card({ type: 'kanban', columns: [{ id: 'ko', title: 'KO', status: 'error' }], items: [{ id: 'i', title: 'x', column: 'ko' }] })],
+    ['a gauge past an error step', card({ type: 'gauge', items: [{ label: 'cpu', value: 99, thresholds: [{ at: 90, status: 'error' }] }] })],
+  ])('flags %s', (_, c) => expect(isError(c)).toBe(true));
+
+  it.each([
+    ['a warning tone', card({ type: 'kpi', value: 1 }, { tone: 'warning' })],
+    ['a warn log line', card({ type: 'log', lines: [{ text: 'hmm', level: 'warn' }] })],
+    ['a stale card', card({ type: 'kpi', value: 1 }, { staleAfter: 1 })],
+    ['plain text', card('texte')],
+  ])('leaves %s alone', (_, c) => expect(isError(c)).toBe(false));
 });

@@ -1,0 +1,204 @@
+/**
+ * board setup: registers the board's MCP endpoint in Claude Code (claude mcp add, user scope) and,
+ * with --desktop, in Claude Desktop's claude_desktop_config.json. Desktop starts its servers as
+ * local commands (stdio), so it gets "board mcp-bridge", which relays to the HTTP endpoint.
+ *
+ * Nothing goes through a shell: the claude CLI runs with execFile and fixed arguments. An existing
+ * entry is never replaced without --force, and the Desktop config is backed up, then written
+ * atomically, and left alone when it is not valid JSON.
+ */
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { chmod, copyFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+export const SERVER_NAME = 'board';
+
+/**
+ * The claude executable to start without a shell. On Windows an npm install only puts a claude.cmd
+ * shim on the PATH, which execFile cannot run; the shim launches a claude.exe from the package, so
+ * that file is used directly.
+ * @param {{ env?: Record<string, string | undefined>, platform?: string, exists?: (file: string) => boolean }} [options]
+ */
+export function resolveClaude({ env = process.env, platform = process.platform, exists = existsSync } = {}) {
+  if (platform !== 'win32') return 'claude';
+  const dirs = (env.PATH ?? env.Path ?? '').split(';').filter(Boolean);
+  for (const dir of dirs) if (exists(path.win32.join(dir, 'claude.exe'))) return path.win32.join(dir, 'claude.exe');
+  for (const dir of dirs) {
+    const exe = path.win32.join(dir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+    if (exists(path.win32.join(dir, 'claude.cmd')) && exists(exe)) return exe;
+  }
+  return 'claude';
+}
+
+/**
+ * Runs the claude CLI. cwd is the home folder so a project's .mcp.json does not answer for the user scope.
+ * @param {string[]} args
+ * @param {{ exec?: (file: string, args: string[], options: object, callback: (error: any, stdout?: string, stderr?: string) => void) => unknown, cwd?: string, command?: string }} [options]
+ */
+export function runClaude(args, { exec = execFile, cwd = os.homedir(), command = resolveClaude() } = {}) {
+  return new Promise((resolve) => {
+    exec(command, args, { cwd, windowsHide: true, timeout: 30_000 }, (error, stdout = '', stderr = '') => {
+      resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, stdout: String(stdout), stderr: String(stderr), missing: error?.code === 'ENOENT' || error?.code === 'EINVAL' });
+    });
+  });
+}
+
+/** The URL "claude mcp get" reports for a server, if any. */
+export function registeredUrl(output) {
+  return /^\s*URL:\s*(\S+)/im.exec(output)?.[1];
+}
+
+/** @param {{ env?: Record<string, string | undefined>, platform?: string, home?: string }} [options] */
+export function desktopConfigPath({ env = process.env, platform = process.platform, home = os.homedir() } = {}) {
+  if (platform === 'win32') return path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Claude', 'claude_desktop_config.json');
+  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+  return path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'Claude', 'claude_desktop_config.json');
+}
+
+export function desktopEntry({ node, cli, url }) {
+  return { command: node, args: [cli, 'mcp-bridge', '--url', url] };
+}
+
+/** The --url an entry relays to, when it is a board bridge. */
+export function bridgeUrl(entry) {
+  const args = Array.isArray(entry?.args) ? entry.args : [];
+  const i = args.indexOf('--url');
+  return args.includes('mcp-bridge') && i >= 0 ? args[i + 1] : undefined;
+}
+
+async function readDesktop(file) {
+  let text;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return { config: {}, existed: false };
+    throw error;
+  }
+  let config;
+  try {
+    config = text.trim() ? JSON.parse(text) : {};
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (${error.message}); fix it by hand first, it was left untouched.`, { cause: error });
+  }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`${file} does not hold a JSON object; it was left untouched.`);
+  if (config.mcpServers !== undefined && (typeof config.mcpServers !== 'object' || config.mcpServers === null || Array.isArray(config.mcpServers))) {
+    throw new Error(`${file}: "mcpServers" is not an object; it was left untouched.`);
+  }
+  return { config, existed: true };
+}
+
+/**
+ * Backup copy, then write to a temporary file in the same folder and rename: a crash never leaves
+ * half a config. The config often holds other servers' API keys in their env blocks, so the new
+ * file and the .bak keep the original's permissions (owner-only for a new file) instead of the
+ * default 0644 a fresh file would get.
+ */
+async function writeDesktop(file, config, existed) {
+  await mkdir(path.dirname(file), { recursive: true });
+  const mode = existed ? (await stat(file)).mode & 0o777 : 0o600;
+  if (existed) {
+    await copyFile(file, `${file}.bak`);
+    await chmod(`${file}.bak`, mode);
+  }
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, { encoding: 'utf8', mode });
+  // writeFile's mode only applies to a new file and goes through the umask: set it exactly.
+  await chmod(tmp, mode);
+  await rename(tmp, file);
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * One setup action on both targets. Returns report lines and whether everything succeeded.
+ * action: 'add' | 'check' | 'remove'.
+ */
+export async function setup({ action, url, desktop, force = false, dryRun = false, node, cli, claude = runClaude, ping, desktopFile = desktopConfigPath() }) {
+  const lines = [];
+  let ok = true;
+  const say = (line) => lines.push(line);
+  const failed = (line) => {
+    ok = false;
+    lines.push(line);
+  };
+  const addArgs = ['mcp', 'add', '--transport', 'http', '--scope', 'user', SERVER_NAME, url];
+  const removeArgs = ['mcp', 'remove', SERVER_NAME, '--scope', 'user'];
+
+  if (action === 'check') {
+    try {
+      await ping();
+      say(`Server: answers at ${url}`);
+    } catch (error) {
+      failed(`Server: no answer at ${url} (${error.message})`);
+    }
+  }
+
+  // ---- Claude Code ----
+  const current = await claude(['mcp', 'get', SERVER_NAME]);
+  if (current.missing) {
+    const manual = `claude ${addArgs.join(' ')}`;
+    if (action === 'add' && dryRun) say(`Claude Code: would run: ${manual}`);
+    else if (desktop && action !== 'check') say(`Claude Code: the claude command was not found; skipped (to register later: ${manual}).`);
+    else failed(`Claude Code: the claude command was not found. Install Claude Code, or run yourself: ${manual}`);
+  } else {
+    const existing = current.code === 0 ? (registeredUrl(current.stdout) ?? '(unknown URL)') : undefined;
+    if (action === 'check') {
+      if (existing === undefined) failed('Claude Code: "board" is not registered (run: board setup).');
+      else if (existing !== url) failed(`Claude Code: "board" points to ${existing}, not ${url} (run: board setup --force).`);
+      else say(`Claude Code: registered, ${url}`);
+    } else if (action === 'add') {
+      if (existing === url) say(`Claude Code: already registered at ${url}`);
+      else if (existing !== undefined && !force) failed(`Claude Code: "board" is already registered with ${existing}; pass --force to replace it.`);
+      else if (dryRun) say(`Claude Code: would run: ${existing !== undefined ? `claude ${removeArgs.join(' ')} && ` : ''}claude ${addArgs.join(' ')}`);
+      else {
+        if (existing !== undefined) await claude(removeArgs);
+        const added = await claude(addArgs);
+        if (added.code === 0) say(`Claude Code: registered "board" at ${url} (user scope)`);
+        else failed(`Claude Code: claude mcp add failed: ${(added.stderr || added.stdout).trim()}`);
+      }
+    } else if (existing === undefined) say('Claude Code: "board" is not registered, nothing to remove');
+    else if (existing !== url && !force) failed(`Claude Code: "board" points to ${existing}, not this board; pass --force to remove it anyway.`);
+    else if (dryRun) say(`Claude Code: would run: claude ${removeArgs.join(' ')}`);
+    else {
+      const removed = await claude(removeArgs);
+      if (removed.code === 0) say('Claude Code: "board" removed');
+      else failed(`Claude Code: claude mcp remove failed: ${(removed.stderr || removed.stdout).trim()}`);
+    }
+  }
+
+  // ---- Claude Desktop ----
+  if (desktop) {
+    try {
+      const { config, existed } = await readDesktop(desktopFile);
+      const servers = config.mcpServers ?? {};
+      const entry = servers[SERVER_NAME];
+      const wanted = desktopEntry({ node, cli, url });
+      if (action === 'check') {
+        if (!entry) failed(`Claude Desktop: "board" is not in ${desktopFile} (run: board setup --desktop).`);
+        else if (bridgeUrl(entry) !== url) failed(`Claude Desktop: "board" does not relay to ${url} (run: board setup --desktop --force).`);
+        else if (!existsSync(entry.args[0])) failed(`Claude Desktop: "board" runs ${entry.args[0]}, which no longer exists (run: board setup --desktop --force).`);
+        else say(`Claude Desktop: registered in ${desktopFile}`);
+      } else if (action === 'add') {
+        if (entry && same(entry, wanted)) say(`Claude Desktop: already registered in ${desktopFile}`);
+        else if (entry && !force) failed(`Claude Desktop: ${desktopFile} already has a "board" server; pass --force to replace it.`);
+        else if (dryRun) say(`Claude Desktop: would write to ${desktopFile}: "board": ${JSON.stringify(wanted)}`);
+        else {
+          await writeDesktop(desktopFile, { ...config, mcpServers: { ...servers, [SERVER_NAME]: wanted } }, existed);
+          say(`Claude Desktop: registered in ${desktopFile}${existed ? ' (previous file kept as .bak)' : ''}; restart Claude Desktop to load it.`);
+        }
+      } else if (!entry) say('Claude Desktop: "board" is not registered, nothing to remove');
+      else if (bridgeUrl(entry) === undefined && !force) failed(`Claude Desktop: the "board" server in ${desktopFile} was not added by board setup; pass --force to remove it anyway.`);
+      else if (dryRun) say(`Claude Desktop: would remove "board" from ${desktopFile}`);
+      else {
+        const { [SERVER_NAME]: _removed, ...rest } = servers;
+        await writeDesktop(desktopFile, { ...config, mcpServers: rest }, existed);
+        say(`Claude Desktop: "board" removed from ${desktopFile} (previous file kept as .bak)`);
+      }
+    } catch (error) {
+      failed(`Claude Desktop: ${error.message}`);
+    }
+  }
+  return { ok, lines };
+}

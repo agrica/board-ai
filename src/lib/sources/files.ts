@@ -1,5 +1,6 @@
 import { open, readFile, realpath, stat } from 'node:fs/promises';
 import { isInside, type ResolvedFile } from './config';
+import { CsvError, readCsv, type CsvShape, type CsvTable } from './csv';
 import { SourceError } from './system';
 
 /** Whole-file parsers read at most this much: a board card has no use for a bigger document. */
@@ -23,7 +24,12 @@ export interface JunitSummary {
   failed: JunitCase[];
 }
 
-export type FileReading = { kind: 'json'; value: unknown } | { kind: 'text'; value: string } | { kind: 'tail'; lines: string[] } | { kind: 'junit'; summary: JunitSummary };
+export type FileReading =
+  | { kind: 'json'; value: unknown }
+  | { kind: 'text'; value: string }
+  | { kind: 'tail'; lines: string[] }
+  | { kind: 'junit'; summary: JunitSummary }
+  | { kind: 'csv'; table: CsvTable; column: string | undefined };
 
 function fsError(source: ResolvedFile, error: unknown): SourceError {
   const code = (error as NodeJS.ErrnoException).code;
@@ -47,13 +53,13 @@ async function checkedPath(source: ResolvedFile): Promise<string> {
   return real;
 }
 
-async function readWhole(source: ResolvedFile): Promise<string> {
+async function readWhole(source: ResolvedFile, encoding: BufferEncoding = 'utf8'): Promise<string> {
   const file = await checkedPath(source);
   try {
     const info = await stat(/*turbopackIgnore: true*/ file);
     if (!info.isFile()) throw new SourceError(`${source.display} is not a file`);
     if (info.size > MAX_FILE_BYTES) throw new SourceError(`${source.display} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`);
-    return await readFile(/*turbopackIgnore: true*/ file, 'utf8');
+    return await readFile(/*turbopackIgnore: true*/ file, encoding);
   } catch (error) {
     if (error instanceof SourceError) throw error;
     throw fsError(source, error);
@@ -137,6 +143,24 @@ export function parseJunit(xml: string): JunitSummary {
   return summary;
 }
 
+/**
+ * Shapes CSV text for a card. The column a kpi shows is "select", else the last one; it is
+ * resolved here so a missing column fails the read with a message naming the columns.
+ */
+export function csvReading(text: string, shape: CsvShape & { select?: string }, display: string): FileReading {
+  let table: CsvTable;
+  try {
+    table = readCsv(text, shape);
+  } catch (error) {
+    if (error instanceof CsvError) throw new SourceError(`${display}: ${error.message}`);
+    throw error;
+  }
+  if (shape.select && !table.columns.includes(shape.select)) {
+    throw new SourceError(`${display}: no column "${shape.select}" (columns: ${table.columns.join(', ')})`);
+  }
+  return { kind: 'csv', table, column: shape.select ?? table.columns.at(-1) };
+}
+
 export async function readFileSource(source: ResolvedFile): Promise<FileReading> {
   switch (source.parse) {
     case 'json': {
@@ -155,5 +179,7 @@ export async function readFileSource(source: ResolvedFile): Promise<FileReading>
       return { kind: 'tail', lines: await tailLines(source, source.lines ?? DEFAULT_TAIL_LINES) };
     case 'junit':
       return { kind: 'junit', summary: parseJunit(await readWhole(source)) };
+    case 'csv':
+      return csvReading(await readWhole(source, source.encoding ?? 'utf8'), source, source.display);
   }
 }

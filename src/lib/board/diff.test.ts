@@ -16,6 +16,12 @@ const board = (cards: CardT[], extra: Partial<BoardT> = {}): BoardT => ({
 });
 
 describe('diffBoards', () => {
+  it('does not resend a card whose fields only came back in another order', () => {
+    const before = board([card('a')]);
+    const reordered = { updatedAt: 't0', content: { value: 1, type: 'kpi' }, title: 'a', id: 'a' } as CardT;
+    expect(diffBoards(before, board([reordered], { version: 2 })).upsert).toBeUndefined();
+  });
+
   it('lists only what changed, with no order when appending is enough', () => {
     const before = board([card('a'), card('b')]);
     const after = board([card('a'), card('b', 2), card('c')], { version: 2, updatedAt: 't1' });

@@ -7,6 +7,7 @@ import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import type { z } from 'zod';
 import type { KanbanContent } from '@/lib/board/schema';
+import { resolveOptionalHref } from './links';
 import { SCROLL_HEIGHT, STATUS_DOT, STATUS_LABEL } from './status';
 
 type Kanban = z.infer<typeof KanbanContent>;
@@ -42,7 +43,7 @@ export function KanbanBody({ content, size, label }: { content: Kanban; size: ke
                     key={i}
                     label={item.label}
                     description={item.description}
-                    href={item.href}
+                    href={resolveOptionalHref(item.href)}
                     endContent={
                       item.status || item.meta ? (
                         <VStack gap={0.5} align="end">

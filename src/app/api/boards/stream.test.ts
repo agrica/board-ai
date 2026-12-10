@@ -18,7 +18,8 @@ afterEach(async () => {
 
 /**
  * Opens a stream and returns a reader of its events, in order: next() checks the very next event,
- * so an extra or reordered event fails the test instead of being skipped.
+ * so an extra or reordered event fails the test instead of being skipped. "feedback" events (acks,
+ * sent after each snapshot) are skipped unless asked for: most tests are about the board itself.
  */
 function open(response: Response) {
   const reader = response.body!.getReader();
@@ -34,6 +35,7 @@ function open(response: Response) {
           // retry: and : ping blocks carry no event.
           const match = /^event: (.*)\ndata: (.*)$/.exec(block);
           if (!match) continue;
+          if (match[1] === 'feedback' && event !== 'feedback') continue;
           if (match[1] !== event) throw new Error(`expected "${event}" but the next event is "${match[1]}"`);
           return JSON.parse(match[2]!);
         }
@@ -124,6 +126,33 @@ describe('GET /api/boards/[id]/stream', () => {
     await writeFile(path.join(ctx.dir, 'broken.json'), '{ nope');
     const stream = open(await get('broken'));
     expect(await stream.next('failure')).toMatchObject({ message: expect.stringContaining('not valid JSON') });
+  });
+});
+
+describe('stream sharing and limits', () => {
+  it('serializes each change once for all subscribers', async () => {
+    await ctx.store.configureBoard('main', { title: 'Main' });
+    const streams = await Promise.all(Array.from({ length: 5 }, async () => open(await get('main'))));
+    for (const stream of streams) await stream.next('board');
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const board = await ctx.store.putCards('main', [card('a')]);
+    const patches = (await Promise.all(streams.map((stream) => stream.next('patch')))) as BoardPatch[];
+    expect(new Set(patches.map((p) => p.version))).toEqual(new Set([board.version]));
+    // The store writes the file with JSON.stringify(board, null, 2); events use the one-argument form.
+    const forEvents = stringify.mock.calls.filter((args) => args.length === 1 && (args[0] === board || (args[0] as BoardPatch)?.fromVersion !== undefined));
+    expect(forEvents).toHaveLength(2); // the patch once, the board once (to compare sizes)
+  });
+
+  it('answers 429 once a board has 32 open streams', async () => {
+    const { openStreams, STREAM_LIMITS } = await import('@/lib/sse');
+    const responses = await Promise.all(Array.from({ length: STREAM_LIMITS.perChannel }, () => get('busy')));
+    expect(responses.every((r) => r.status === 200)).toBe(true);
+    expect(openStreams('board:busy')).toBe(STREAM_LIMITS.perChannel);
+    expect((await get('busy')).status).toBe(429);
+    expect((await get('other')).status).toBe(200);
+    for (const abort of aborts.splice(0)) abort.abort();
+    await vi.waitFor(() => expect(openStreams('board:busy')).toBe(0));
+    expect((await get('busy')).status).toBe(200);
   });
 });
 

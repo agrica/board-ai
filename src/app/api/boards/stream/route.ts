@@ -25,5 +25,5 @@ export async function GET(request: Request) {
       clearTimeout(pending);
       unsubscribe();
     };
-  });
+  }, { channel: 'list' });
 }

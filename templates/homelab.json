@@ -1,0 +1,138 @@
+{
+  "description": "Homelab : machines, ressources, services, alertes",
+  "title": "Homelab",
+  "subtitle": "Squelette à remplir",
+  "sections": [
+    {
+      "id": "health",
+      "title": "Santé"
+    },
+    {
+      "id": "services",
+      "title": "Services"
+    },
+    {
+      "id": "alerts",
+      "title": "Alertes"
+    }
+  ],
+  "cards": [
+    {
+      "id": "a-remplir",
+      "title": "Squelette",
+      "span": 12,
+      "content": {
+        "type": "alert",
+        "status": "info",
+        "message": "À remplir",
+        "description": "Ce board est un squelette (homelab) : demandez à Claude de le remplir avec des données réelles, puis supprimez cette carte."
+      }
+    },
+    {
+      "id": "cpu",
+      "title": "CPU",
+      "section": "health",
+      "span": 4,
+      "content": {
+        "type": "gauge",
+        "items": [
+          {
+            "label": "Machine",
+            "value": 0,
+            "unit": "%",
+            "thresholds": [
+              {
+                "at": 0,
+                "status": "ok"
+              },
+              {
+                "at": 80,
+                "status": "warning"
+              },
+              {
+                "at": 95,
+                "status": "error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "memory",
+      "title": "Mémoire",
+      "section": "health",
+      "span": 4,
+      "content": {
+        "type": "gauge",
+        "items": [
+          {
+            "label": "Machine",
+            "value": 0,
+            "unit": "%",
+            "thresholds": [
+              {
+                "at": 0,
+                "status": "ok"
+              },
+              {
+                "at": 85,
+                "status": "warning"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "disks",
+      "title": "Disques",
+      "section": "health",
+      "span": 4,
+      "content": {
+        "type": "gauge",
+        "items": [
+          {
+            "label": "NAS",
+            "value": 0,
+            "unit": "%",
+            "thresholds": [
+              {
+                "at": 0,
+                "status": "ok"
+              },
+              {
+                "at": 80,
+                "status": "warning"
+              },
+              {
+                "at": 95,
+                "status": "error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "services",
+      "title": "Services",
+      "section": "services",
+      "span": 12,
+      "content": {
+        "type": "status",
+        "items": []
+      }
+    },
+    {
+      "id": "recent-alerts",
+      "title": "Alertes récentes",
+      "section": "alerts",
+      "span": 12,
+      "content": {
+        "type": "list",
+        "items": []
+      }
+    }
+  ]
+}

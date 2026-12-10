@@ -1,0 +1,75 @@
+{
+  "description": "Maison : températures, consommation, équipements",
+  "title": "Maison",
+  "subtitle": "Squelette à remplir",
+  "sections": [
+    {
+      "id": "confort",
+      "title": "Confort"
+    },
+    {
+      "id": "energie",
+      "title": "Énergie"
+    }
+  ],
+  "cards": [
+    {
+      "id": "a-remplir",
+      "title": "Squelette",
+      "span": 12,
+      "content": {
+        "type": "alert",
+        "status": "info",
+        "message": "À remplir",
+        "description": "Ce board est un squelette (maison) : demandez à Claude de le remplir avec des données réelles, puis supprimez cette carte."
+      }
+    },
+    {
+      "id": "temperatures",
+      "title": "Températures",
+      "section": "confort",
+      "span": 6,
+      "content": {
+        "type": "gauge",
+        "items": [
+          {
+            "label": "Séjour",
+            "value": 0,
+            "min": 0,
+            "max": 35,
+            "unit": "°C"
+          }
+        ]
+      }
+    },
+    {
+      "id": "equipements",
+      "title": "Équipements",
+      "section": "confort",
+      "span": 6,
+      "content": {
+        "type": "status",
+        "items": []
+      }
+    },
+    {
+      "id": "conso",
+      "title": "Consommation",
+      "section": "energie",
+      "span": 12,
+      "content": {
+        "type": "chart",
+        "kind": "bar",
+        "x": "day",
+        "series": [
+          {
+            "key": "kwh",
+            "label": "kWh"
+          }
+        ],
+        "data": [],
+        "unit": "kWh"
+      }
+    }
+  ]
+}

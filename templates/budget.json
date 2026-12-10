@@ -1,0 +1,119 @@
+{
+  "description": "Budget : reste, dépenses par catégorie, évolution, plus grosses opérations",
+  "title": "Budget",
+  "subtitle": "Squelette à remplir",
+  "sections": [
+    {
+      "id": "summary",
+      "title": "Synthèse"
+    },
+    {
+      "id": "detail",
+      "title": "Détail"
+    }
+  ],
+  "cards": [
+    {
+      "id": "a-remplir",
+      "title": "Squelette",
+      "span": 12,
+      "content": {
+        "type": "alert",
+        "status": "info",
+        "message": "À remplir",
+        "description": "Ce board est un squelette (budget) : demandez à Claude de le remplir avec des données réelles, puis supprimez cette carte."
+      }
+    },
+    {
+      "id": "remaining",
+      "title": "Reste",
+      "section": "summary",
+      "span": 3,
+      "content": {
+        "type": "kpi",
+        "value": 0,
+        "unit": "€"
+      }
+    },
+    {
+      "id": "spent",
+      "title": "Dépensé",
+      "section": "summary",
+      "span": 3,
+      "content": {
+        "type": "kpi",
+        "value": 0,
+        "unit": "€"
+      }
+    },
+    {
+      "id": "by-category",
+      "title": "Par catégorie",
+      "section": "summary",
+      "span": 6,
+      "content": {
+        "type": "chart",
+        "kind": "bar",
+        "x": "categorie",
+        "series": [
+          {
+            "key": "montant",
+            "label": "Dépenses"
+          }
+        ],
+        "data": [],
+        "unit": "€"
+      }
+    },
+    {
+      "id": "trend",
+      "title": "Évolution",
+      "section": "detail",
+      "span": 6,
+      "content": {
+        "type": "chart",
+        "kind": "line",
+        "x": "month",
+        "series": [
+          {
+            "key": "amount",
+            "label": "Dépenses"
+          }
+        ],
+        "data": [],
+        "unit": "€"
+      }
+    },
+    {
+      "id": "largest",
+      "title": "Plus grosses opérations",
+      "section": "detail",
+      "span": 6,
+      "content": {
+        "type": "table",
+        "columns": [
+          {
+            "key": "date",
+            "header": "Date",
+            "format": "date"
+          },
+          {
+            "key": "label",
+            "header": "Libellé"
+          },
+          {
+            "key": "category",
+            "header": "Catégorie"
+          },
+          {
+            "key": "amount",
+            "header": "Montant",
+            "align": "end",
+            "format": "number"
+          }
+        ],
+        "rows": []
+      }
+    }
+  ]
+}

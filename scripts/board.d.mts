@@ -55,6 +55,16 @@ export interface RunOptions {
   timeoutMs?: number;
   node?: string;
   cli?: string;
+  /** setup: replaces the claude CLI runner and the Claude Desktop config path. */
+  claude?: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string; missing: boolean }>;
+  desktopFile?: string;
+  /** mcp-bridge: the stream read line by line instead of process.stdin. */
+  stdinStream?: NodeJS.ReadableStream;
+  now?: () => Date;
+  templatesDir?: string;
+  /** restore-backup: the board schema used before any write (null: server validation only). */
+  schema?: { safeParse(value: unknown): { success: boolean; error?: { issues: { path: PropertyKey[]; message: string }[] } } } | null;
+  hookTimeoutMs?: number;
 }
 
 export const PROTOCOL_VERSION: string;
@@ -68,7 +78,8 @@ export class CliError extends Error {
 }
 export function baseUrl(env?: Record<string, string | undefined>): string;
 export function parseSse(text: string): unknown[];
-export function createClient(options: { url: string; fetch?: FetchLike; timeoutMs?: number }): McpClient;
+export function createClient(options: { url: string; fetch?: FetchLike; timeoutMs?: number; endpoint?: string }): McpClient;
+export function mcpEndpoint(flags: Record<string, string | boolean>, env: Record<string, string | undefined>): string;
 export function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string | true> };
 export function parseAssignments(items: string[]): { patch: Record<string, unknown>; content: Record<string, unknown> };
 export function runGit(args: string[], cwd: string): Promise<string>;

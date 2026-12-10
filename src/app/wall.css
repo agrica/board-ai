@@ -6,3 +6,16 @@
 [data-idle-cursor] * {
   cursor: none !important;
 }
+
+/*
+ * Presentation slides change inside a View Transition (withTransition in use-present.ts), a cross-fade by default.
+ * The script already skips the transition under reduced motion; this also stops any animation a browser would
+ * still run on a transition started elsewhere.
+ */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

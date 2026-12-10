@@ -8,13 +8,18 @@ import { List, ListItem } from '@astryxdesign/core/List';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
+import { ThemeMenu } from './theme-mode';
+import { HStack } from '@astryxdesign/core/Layout';
 import { useEffect, useState } from 'react';
 import type { BoardSummary } from '@/lib/board/schema';
+import { useMessages } from '@/lib/i18n/react';
 import { type Live, LiveIndicator, liveAfterError } from './live';
 
 const CONNECT = 'claude mcp add --transport http board http://127.0.0.1:3333/api/mcp';
 
-export function HomeView({ initial }: { initial: BoardSummary[] }) {
+/** workspaces: names from the user's workspaces.json, each with its own boards at /w/<name>. */
+export function HomeView({ initial, workspaces = [] }: { initial: BoardSummary[]; workspaces?: string[] }) {
+  const { home: t, app } = useMessages();
   const [boards, setBoards] = useState(initial);
   const [live, setLive] = useState<Live>('connecting');
 
@@ -30,20 +35,25 @@ export function HomeView({ initial }: { initial: BoardSummary[] }) {
   }, []);
 
   return (
-    <AppShell topNav={<TopNav heading={<TopNavHeading heading="Board AI" headingHref="/" subheading="Tableaux locaux pilotés par MCP" />} endContent={<LiveIndicator live={live} />} />} height="auto" variant="surface">
+    <AppShell topNav={<TopNav heading={<TopNavHeading heading={app.name} headingHref="/" subheading={app.tagline} />} endContent={
+            <HStack gap={4} align="center">
+              <LiveIndicator live={live} />
+              <ThemeMenu />
+            </HStack>
+          } />} height="auto" variant="surface">
       <VStack gap={6} padding={6} maxWidth={960}>
         <VStack gap={1}>
-          <Heading level={1}>Boards</Heading>
-          <Text color="secondary">Chaque board est un fichier JSON local dans data/boards, mis à jour en direct par les outils MCP.</Text>
+          <Heading level={1}>{t.heading}</Heading>
+          <Text color="secondary">{t.intro}</Text>
         </VStack>
         {boards.length === 0 ? (
           <VStack gap={4}>
             <EmptyState
-              title="Aucun board pour l'instant"
-              description="Demandez à Claude d'afficher quelque chose sur le board : il le crée avec l'outil MCP board_apply."
+              title={t.emptyTitle}
+              description={t.emptyDescription}
             />
             <Text type="supporting" color="secondary">
-              Serveur MCP (Streamable HTTP), déjà déclaré dans .mcp.json :
+              {t.connectHint}
             </Text>
             <CodeBlock code={CONNECT} language="bash" />
           </VStack>
@@ -54,12 +64,23 @@ export function HomeView({ initial }: { initial: BoardSummary[] }) {
                 key={b.id}
                 href={`/b/${b.id}`}
                 label={b.title}
-                description={`${b.subtitle ? `${b.subtitle} · ` : ''}${b.cardCount} carte${b.cardCount > 1 ? 's' : ''} · ${b.id}`}
+                description={`${b.subtitle ? `${b.subtitle} · ` : ''}${t.cardCount(b.cardCount)} · ${b.id}`}
                 endContent={<Timestamp value={b.updatedAt} format="relative" isLive />}
               />
             ))}
           </List>
         )}
+        {workspaces.length > 0 ? (
+          <VStack gap={2}>
+            <Heading level={2}>{t.workspaces}</Heading>
+            <Text color="secondary">{t.workspacesIntro}</Text>
+            <List hasDividers edge="flush">
+              {workspaces.map((name) => (
+                <ListItem key={name} href={`/w/${name}`} label={name} description={`/api/mcp/${name}`} />
+              ))}
+            </List>
+          </VStack>
+        ) : null}
       </VStack>
     </AppShell>
   );

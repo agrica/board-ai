@@ -1,0 +1,123 @@
+{
+  "description": "Santé d'un projet : vérifications, tests, couverture, dépendances",
+  "title": "Santé du projet",
+  "subtitle": "Squelette à remplir",
+  "sections": [
+    {
+      "id": "checks",
+      "title": "Vérifications"
+    },
+    {
+      "id": "details",
+      "title": "Détails"
+    }
+  ],
+  "cards": [
+    {
+      "id": "a-remplir",
+      "title": "Squelette",
+      "span": 12,
+      "content": {
+        "type": "alert",
+        "status": "info",
+        "message": "À remplir",
+        "description": "Ce board est un squelette (santé du projet) : demandez à Claude de le remplir avec des données réelles, puis supprimez cette carte."
+      }
+    },
+    {
+      "id": "checks",
+      "title": "Vérifications",
+      "section": "checks",
+      "span": 4,
+      "content": {
+        "type": "status",
+        "items": [
+          {
+            "label": "Tests",
+            "status": "unknown"
+          },
+          {
+            "label": "Types",
+            "status": "unknown"
+          },
+          {
+            "label": "Lint",
+            "status": "unknown"
+          },
+          {
+            "label": "Audit",
+            "status": "unknown"
+          }
+        ]
+      }
+    },
+    {
+      "id": "tests",
+      "title": "Tests",
+      "section": "checks",
+      "span": 4,
+      "content": {
+        "type": "kpi",
+        "value": "—"
+      }
+    },
+    {
+      "id": "coverage",
+      "title": "Couverture",
+      "section": "checks",
+      "span": 4,
+      "content": {
+        "type": "gauge",
+        "items": [
+          {
+            "label": "Lignes",
+            "value": 0,
+            "unit": "%",
+            "thresholds": [
+              {
+                "at": 0,
+                "status": "error"
+              },
+              {
+                "at": 70,
+                "status": "warning"
+              },
+              {
+                "at": 90,
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "outdated",
+      "title": "Dépendances à mettre à jour",
+      "section": "details",
+      "span": 12,
+      "content": {
+        "type": "table",
+        "columns": [
+          {
+            "key": "package",
+            "header": "Paquet"
+          },
+          {
+            "key": "current",
+            "header": "Actuelle"
+          },
+          {
+            "key": "wanted",
+            "header": "Souhaitée"
+          },
+          {
+            "key": "latest",
+            "header": "Dernière"
+          }
+        ],
+        "rows": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "description": "Leçon : formule clé, intuition, figure, étapes, exercices",
+  "title": "Leçon",
+  "subtitle": "Squelette à remplir",
+  "sections": [
+    {
+      "id": "idea",
+      "title": "L'idée"
+    },
+    {
+      "id": "steps",
+      "title": "Étapes"
+    },
+    {
+      "id": "practice",
+      "title": "À vous"
+    }
+  ],
+  "cards": [
+    {
+      "id": "a-remplir",
+      "title": "Squelette",
+      "span": 12,
+      "content": {
+        "type": "alert",
+        "status": "info",
+        "message": "À remplir",
+        "description": "Ce board est un squelette (leçon) : demandez à Claude de le remplir avec des données réelles, puis supprimez cette carte."
+      }
+    },
+    {
+      "id": "key-formula",
+      "title": "Formule clé",
+      "section": "idea",
+      "span": 12,
+      "content": {
+        "type": "math",
+        "latex": "a^2 + b^2 = c^2",
+        "caption": "Exemple à remplacer"
+      }
+    },
+    {
+      "id": "intuition",
+      "title": "Intuition",
+      "section": "idea",
+      "span": 6,
+      "content": {
+        "type": "markdown",
+        "markdown": "_À remplir : l'explication en quelques phrases._"
+      }
+    },
+    {
+      "id": "picture",
+      "title": "Figure",
+      "section": "idea",
+      "span": 6,
+      "content": {
+        "type": "figure",
+        "view": {
+          "xMin": -5,
+          "xMax": 5,
+          "yMin": -5,
+          "yMax": 5,
+          "grid": true,
+          "axes": true,
+          "equalAspect": true
+        },
+        "shapes": [],
+        "description": "Figure à remplir"
+      }
+    },
+    {
+      "id": "derivation",
+      "title": "Étapes",
+      "section": "steps",
+      "span": 12,
+      "content": {
+        "type": "timeline",
+        "events": []
+      }
+    },
+    {
+      "id": "exercises",
+      "title": "Exercices",
+      "section": "practice",
+      "span": 12,
+      "content": {
+        "type": "list",
+        "items": [],
+        "ordered": true
+      }
+    }
+  ]
+}

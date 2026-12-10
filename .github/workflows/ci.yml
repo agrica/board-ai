@@ -66,7 +66,10 @@ jobs:
           node-version: '24'
           cache: pnpm
       # Flat node_modules: the standalone bundle then holds plain files, no pnpm symlinks.
-      - run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+      # Set in pnpm-workspace.yaml, not as an install flag: pnpm 12 checks node_modules before `pnpm build`
+      # and reinstalls it with the configured (isolated) linker when only the install command said hoisted.
+      - run: printf '\nnodeLinker: hoisted\n' >> pnpm-workspace.yaml
+      - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: node scripts/package-release.mjs ci
       - name: Smoke test the packaged server

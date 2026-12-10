@@ -1,6 +1,7 @@
 'use client';
 
 import { AppShell } from '@astryxdesign/core/AppShell';
+import { BreadcrumbItem, Breadcrumbs } from '@astryxdesign/core/Breadcrumbs';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { CodeBlock } from '@astryxdesign/core/CodeBlock';
@@ -15,11 +16,23 @@ import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { BoardT, CardT } from '@/lib/board/schema';
-import { CardView, DEFAULT_SPAN } from './card-view';
+import { type BoardT, type CardT, ID_PATTERN } from '@/lib/board/schema';
+import { formatSince as formatSinceIn } from '@/lib/i18n/format';
+import type { Locale } from '@/lib/i18n/messages';
+import { useLocale, useMessages } from '@/lib/i18n/react';
+import { BoardContext, type BoardContextValue, CardSlot, CardTabs } from './card-tabs';
+import { DEFAULT_SPAN } from './card-view';
+import { ExportMenu } from './export-menu';
+import { ThemeMenu } from './theme-mode';
 import { type Filter, isFiltering, isProblem, matches, MAX_TIMER_MS, readFilter, staleAt, writeFilter } from './filter';
+import { blockSpan, groupOf, toBlocks } from './groups';
 import { LiveIndicator } from './live';
 import { useBoardStream } from './use-board-stream';
+import { useAcks } from './use-feedback';
+import { useHashTarget, useScrollToTarget } from './use-hash-target';
+import { useDesktopNotifications } from './use-notify';
+import { presentSlides, readPresent, usePresentation } from './use-present';
+import { useTabs, useTick, WALL_TAB_MS } from './use-tabs';
 import { useTabTitle } from './use-tab-title';
 import { readCycle, useCycle, useFullscreen, useIdleCursor, useWakeLock } from './use-wall';
 
@@ -36,27 +49,47 @@ export function scaledSpan(span: number, boardColumns: number, cols: number): nu
 
 type Width = 'wide' | 'medium' | 'narrow';
 
-function CardGrid({ cards, columns, width }: { cards: CardT[]; columns: number; width: Width }) {
+function CardGrid({ cards, columns, width, flatten = false }: { cards: CardT[]; columns: number; width: Width; flatten?: boolean }) {
   const cols = width === 'narrow' ? 1 : width === 'medium' ? Math.min(MEDIUM_COLUMNS, columns) : columns;
+  const blocks = useMemo(() => toBlocks(cards, flatten), [cards, flatten]);
   return (
     <Grid columns={cols} gap={4} align="stretch">
-      {cards.map((card) => (
-        <GridSpan key={card.id} columns={scaledSpan(card.span ?? DEFAULT_SPAN, columns, cols)}>
-          <CardView card={card} />
-        </GridSpan>
-      ))}
+      {blocks.map((block) =>
+        block.kind === 'card' ? (
+          <GridSpan key={block.card.id} id={`card-${block.card.id}`} columns={scaledSpan(blockSpan(block, DEFAULT_SPAN), columns, cols)}>
+            <CardSlot card={block.card} hasAnchor={false} />
+          </GridSpan>
+        ) : (
+          // data-cards lets a #card-<id> link find a card that sits in a tab (see cardElement).
+          <GridSpan key={`group:${block.id}`} data-cards={block.cards.map((card) => card.id).join(' ')} columns={scaledSpan(blockSpan(block, DEFAULT_SPAN), columns, cols)}>
+            <CardTabs group={block.id} cards={block.cards} />
+          </GridSpan>
+        ),
+      )}
     </Grid>
   );
 }
 
-const EXAMPLE = `Demandez par exemple à Claude :
-  « Affiche sur le board l'état de ce dépôt git »
-  « Fais un board de santé du projet (tests, types, lint) »`;
-
 const EMPTY: CardT[] = [];
 
-/** Query parameters the page passes through: wall mode, rotation and filters. */
-export type BoardViewParams = { wall?: string; cycle?: string; every?: string; only?: string; q?: string };
+/**
+ * Query parameters the page passes through: wall mode, rotation, filters, the board this one was opened from,
+ * presentation (present, step), embedding (embed, cards, section) and the open tab of each group.
+ */
+export type BoardViewParams = {
+  wall?: string;
+  cycle?: string;
+  every?: string;
+  only?: string;
+  q?: string;
+  from?: string;
+  present?: string;
+  step?: string;
+  embed?: string;
+  cards?: string;
+  section?: string;
+  tabs?: Record<string, string>;
+};
 
 /**
  * The time staleness is judged against, for the problem count and the "Problèmes" filter. Undefined until mounted,
@@ -79,56 +112,118 @@ export function useStaleClock(cards: CardT[]): number | undefined {
   return now;
 }
 
-const hiddenLabel = (n: number) => (n > 1 ? `${n} cartes masquées` : `${n} carte masquée`);
+/** True once `isActive` has held for `ms`: a reconnect within that time is not worth an "offline" banner. */
+export function useAfter(isActive: boolean, ms: number): boolean {
+  const [isDue, setIsDue] = useState(false);
+  useEffect(() => {
+    if (!isActive) return;
+    const timer = setTimeout(() => setIsDue(true), ms);
+    return () => {
+      clearTimeout(timer);
+      setIsDue(false);
+    };
+  }, [isActive, ms]);
+  return isActive && isDue;
+}
+
+/** How long the stream may be down before the page says it shows an old copy. */
+export const OFFLINE_BANNER_MS = 5_000;
+
+/** "14:05" for today, "09/12 14:05" before: the day matters once the outage spans midnight. */
+export function formatSince(iso: string, now = new Date(), locale: Locale = 'fr'): string {
+  return formatSinceIn(iso, now, locale);
+}
+
+/** ?cards=a,b keeps those cards only; ids that cannot be cards are ignored, and none left means no restriction. */
+export function readCardList(value: string | undefined): Set<string> | null {
+  const ids = (value ?? '').split(',').map((s) => s.trim()).filter((s) => ID_PATTERN.test(s));
+  return ids.length > 0 ? new Set(ids) : null;
+}
 
 export function BoardView({
   id,
   initial,
   initialFailure,
   params = {},
+  parentTitle,
 }: {
   id: string;
   initial: BoardT | null;
   initialFailure: string | null;
   params?: BoardViewParams;
+  /** Title of the board named by ?from=, read by the page; the id is shown when it cannot be read. */
+  parentTitle?: string;
 }) {
-  const isWall = params.wall === '1';
-  const { board, failure, live } = useBoardStream(id, initial, initialFailure, isWall);
+  const { board: t, app } = useMessages();
+  const locale = useLocale();
+  const hiddenLabel = t.hidden;
+  const isPresent = params.present === '1';
+  const isWall = params.wall === '1' && !isPresent;
+  const isEmbed = params.embed === '1' && !isPresent && !isWall;
+  // Screens nobody interacts with: they keep retrying forever, stay awake and hide the pointer.
+  const isUnattended = isWall || isPresent;
+  const { board, failure, live, acks: serverAcks, offlineSince } = useBoardStream(id, initial, initialFailure, isUnattended);
   const [filter, setFilter] = useState<Filter>(() => readFilter(params));
   const search = useRef<HTMLInputElement>(null);
   const router = useRouter();
   const narrow = useMediaQuery('(max-width: 900px)');
   const medium = useMediaQuery('(max-width: 1200px)');
-  const width: Width = narrow ? 'narrow' : medium ? 'medium' : 'wide';
+  const width: Width = narrow || isEmbed ? 'narrow' : medium ? 'medium' : 'wide';
 
   const cycle = useMemo(() => readCycle(params.cycle, params.every), [params.cycle, params.every]);
   const navigate = useCallback((href: string) => router.replace(href), [router]);
   useCycle(isWall ? cycle : null, id, navigate);
   const fullscreen = useFullscreen();
-  useWakeLock(isWall);
-  useIdleCursor(isWall);
+  useWakeLock(isUnattended);
+  useIdleCursor(isUnattended);
+
+  const { tabs, select: selectTab } = useTabs(params.tabs);
+  const rotation = useTick(isWall, WALL_TAB_MS);
+  const { acksFor, handlerFor } = useAcks(id, serverAcks);
+  const notify = useDesktopNotifications(id, board, navigate);
 
   const updateFilter = (next: Filter) => {
     setFilter(next);
     // Kept in the URL so a filtered view can be bookmarked or opened on a wall screen; replaceState
     // updates the address without a server round trip.
-    window.history.replaceState(null, '', `${window.location.pathname}${writeFilter(window.location.search, next)}`);
+    const { pathname, search: query, hash } = window.location;
+    window.history.replaceState(null, '', `${pathname}${writeFilter(query, next)}${hash}`);
   };
 
   useHotkeys([
-    { keys: '/', onPress: () => search.current?.focus(), isDisabled: isWall },
-    { keys: 'f', onPress: fullscreen.toggle, isDisabled: !isWall },
+    { keys: '/', onPress: () => search.current?.focus(), isDisabled: isUnattended || isEmbed },
+    { keys: 'f', onPress: fullscreen.toggle, isDisabled: !isUnattended },
   ]);
 
-  const allCards = board?.cards ?? EMPTY;
+  // An embed shows a chosen part of the board: the listed cards, or one section.
+  const embedCards = useMemo(() => (isEmbed ? readCardList(params.cards) : null), [isEmbed, params.cards]);
+  const embedSection = isEmbed && params.section && ID_PATTERN.test(params.section) ? params.section : undefined;
+  const boardCards = board?.cards ?? EMPTY;
+  const allCards = useMemo(
+    () => (embedCards || embedSection ? boardCards.filter((card) => (!embedCards || embedCards.has(card.id)) && (!embedSection || card.section === embedSection)) : boardCards),
+    [boardCards, embedCards, embedSection],
+  );
   const now = useStaleClock(allCards);
   const problems = useMemo(() => allCards.filter((card) => isProblem(card, now)).length, [allCards, now]);
   // The version, not the board object: a reconnect resends the same board as a new object, which is no change to see.
   useTabTitle(board?.title ?? id, problems, board?.version);
 
+  // Search and "Problèmes" judge every card, tabs included: a group keeps the tabs that match and hides when none does.
   const filtering = isFiltering(filter);
   const shown = useMemo(() => (filtering ? allCards.filter((card) => matches(card, filter, now)) : allCards), [allCards, filter, filtering, now]);
   const hidden = allCards.length - shown.length;
+
+  const target = useHashTarget();
+  // A link to a card inside a group opens its tab first, so there is something to scroll to.
+  const targetGroup = target ? groupOf(board, target) : undefined;
+  useEffect(() => {
+    if (target && targetGroup) selectTab(targetGroup, target);
+  }, [target, targetGroup, selectTab]);
+  useScrollToTarget(target, board);
+
+  const present = readPresent(board);
+  const slides = useMemo(() => presentSlides(board, allCards), [board, allCards]);
+  const presentation = usePresentation({ slides, isActive: isPresent, initialStep: params.step, present });
 
   const columns = board?.columns ?? 12;
   // One pass over the cards per board push, instead of one filter per section on every render.
@@ -142,42 +237,126 @@ export function BoardView({
     return { loose: unsectioned, bySection: sectioned };
   }, [shown]);
 
+  const isOffline = useAfter((live === 'offline' || live === 'closed') && offlineSince !== undefined, OFFLINE_BANNER_MS);
+
+  const context = useMemo<BoardContextValue>(
+    () => ({ board: id, isWall: isUnattended, isOffline, now, tabs, selectTab, rotation, acksFor, handlerFor }),
+    [id, isUnattended, isOffline, now, tabs, selectTab, rotation, acksFor, handlerFor],
+  );
+
   // A board that exists but cannot be read is not missing: the empty state would wrongly invite creating it.
   const isEmpty = board ? board.cards.length === 0 && board.sections.length === 0 : !failure;
   const title = board?.title ?? id;
   const stamp = board ? <Timestamp value={board.updatedAt} format="relative" isLive /> : null;
+  const from = params.from && ID_PATTERN.test(params.from) && params.from !== id ? params.from : undefined;
 
-  const topNav = isWall ? undefined : (
-    <TopNav
-      heading={<TopNavHeading heading={title} headingHref={`/b/${id}`} superheading="Board AI" superheadingHref="/" />}
-      endContent={
-        <HStack gap={4} align="center">
-          {stamp}
-          <LiveIndicator live={live} />
-        </HStack>
-      }
-    />
+  const offlineBanner =
+    isOffline && offlineSince ? (
+      <Banner
+        status="warning"
+        title={t.offlineSince(formatSince(offlineSince, undefined, locale))}
+        description={t.offlineDescription}
+        collapsible={false}
+      />
+    ) : null;
+
+  const failureBanner = failure ? (
+    <Banner status="error" title={t.unreadable} description={failure} collapsible={false}>
+      <Text type="supporting">{t.unreadableHelp}</Text>
+    </Banner>
+  ) : null;
+
+  const fullscreenButton = (
+    <Button label={fullscreen.isFullscreen ? t.exitFullscreen : t.fullscreen} variant="ghost" size="sm" tooltip={t.fullscreenKey} onClick={fullscreen.toggle} />
   );
 
-  const header = isWall ? (
+  if (isPresent) {
+    const slide = presentation.slide;
+    return (
+      <BoardContext value={context}>
+        <AppShell height="auto" variant="surface">
+          <VStack gap={6} padding={6}>
+            <HStack gap={4} align="center" justify="between" wrap="wrap">
+              <Text type="large" color="secondary" maxLines={1}>
+                {title}
+              </Text>
+              <HStack gap={2} align="center">
+                {presentation.canFollow ? <Button label={t.follow} variant="secondary" size="sm" tooltip={t.followTooltip} onClick={presentation.follow} /> : null}
+                <Button label={t.previous} variant="ghost" size="sm" tooltip={t.previousKey} isDisabled={presentation.index === 0} onClick={presentation.previous} />
+                <Text type="supporting" aria-live="polite">
+                  {presentation.count > 0 ? `${presentation.index + 1} / ${presentation.count}` : '0 / 0'}
+                </Text>
+                <Button label={t.next} variant="ghost" size="sm" tooltip={t.nextKey} isDisabled={presentation.index >= presentation.count - 1} onClick={presentation.next} />
+                {fullscreenButton}
+                <Button label={t.exitPresentation} variant="ghost" size="sm" href={`/b/${id}`} />
+              </HStack>
+            </HStack>
+            {offlineBanner}
+            {failureBanner}
+            {slide ? (
+              <VStack gap={4}>
+                <VStack gap={1}>
+                  <Heading level={1}>{slide.title}</Heading>
+                  {slide.description ? <Text type="large" color="secondary">{slide.description}</Text> : null}
+                </VStack>
+                <CardGrid cards={slide.cards} columns={columns} width={width} />
+              </VStack>
+            ) : (
+              <EmptyState headingLevel={1} title={t.nothingToPresent} description={t.noCardYet} />
+            )}
+          </VStack>
+        </AppShell>
+      </BoardContext>
+    );
+  }
+
+  const notifyButton =
+    notify.state === 'unsupported' ? null : (
+      <Button
+        label={t.notify[notify.state]}
+        variant="ghost"
+        size="sm"
+        tooltip={t.notifyTooltip[notify.state]}
+        isDisabled={notify.state === 'denied'}
+        onClick={() => void notify.toggle()}
+      />
+    );
+
+  const topNav =
+    isWall || isEmbed ? undefined : (
+      <TopNav
+        heading={<TopNavHeading heading={title} headingHref={`/b/${id}`} superheading={app.name} superheadingHref="/" />}
+        endContent={
+          <HStack gap={4} align="center">
+            {stamp}
+            <LiveIndicator live={live} />
+            {notifyButton}
+            {allCards.length > 0 ? <Button label={t.present} variant="ghost" size="sm" href={`/b/${id}?present=1`} /> : null}
+            {allCards.length > 0 ? <ExportMenu board={id} cards={allCards} /> : null}
+            <ThemeMenu />
+          </HStack>
+        }
+      />
+    );
+
+  const header = isWall || isEmbed ? (
     <HStack gap={4} align="center" justify="between" wrap="wrap">
       <Heading level={1} maxLines={1}>
         {title}
       </Heading>
       <HStack gap={4} align="center">
-        {stamp}
+        {isEmbed ? null : stamp}
         <LiveIndicator live={live} />
-        <Button
-          label={fullscreen.isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
-          variant="ghost"
-          size="sm"
-          tooltip="Touche F"
-          onClick={fullscreen.toggle}
-        />
+        {isWall ? fullscreenButton : null}
       </HStack>
     </HStack>
   ) : (
     <VStack gap={1}>
+      {from ? (
+        <Breadcrumbs label={t.parent}>
+          <BreadcrumbItem href={`/b/${from}`} isCurrent={false}>{`← ${parentTitle ?? from}`}</BreadcrumbItem>
+        </Breadcrumbs>
+      ) : null}
       <Heading level={1}>{title}</Heading>
       {board?.subtitle ? (
         <Text type="large" color="secondary">
@@ -188,18 +367,18 @@ export function BoardView({
   );
 
   const toolbar =
-    !isWall && allCards.length > 0 ? (
+    !isWall && !isEmbed && allCards.length > 0 ? (
       <HStack gap={4} align="center" wrap="wrap">
-        <SegmentedControl label="Cartes affichées" value={filter.only} onChange={(only) => updateFilter({ ...filter, only: only === 'issues' ? 'issues' : 'all' })}>
-          <SegmentedControlItem value="all" label="Tous" />
-          <SegmentedControlItem value="issues" label={problems > 0 ? `Problèmes (${problems})` : 'Problèmes'} />
+        <SegmentedControl label={t.shownCards} value={filter.only} onChange={(only) => updateFilter({ ...filter, only: only === 'issues' ? 'issues' : 'all' })}>
+          <SegmentedControlItem value="all" label={t.all} />
+          <SegmentedControlItem value="issues" label={problems > 0 ? t.problemsCount(problems) : t.problems} />
         </SegmentedControl>
         <TextInput
           ref={search}
           type="search"
-          label="Rechercher dans les cartes"
+          label={t.search}
           isLabelHidden
-          placeholder="Rechercher (touche /)"
+          placeholder={t.searchPlaceholder}
           startIcon="search"
           hasClear
           value={filter.q}
@@ -213,55 +392,56 @@ export function BoardView({
       </HStack>
     ) : null;
 
+  const compact = isWall || isEmbed;
   return (
-    <AppShell topNav={topNav} height="auto" variant="surface">
-      <VStack gap={isWall ? 4 : 8} padding={isWall ? 4 : 6}>
-        {header}
-        {toolbar}
-        {failure ? (
-          <Banner status="error" title="Board illisible" description={failure} collapsible={false}>
-            <Text type="supporting">Corrigez le fichier JSON du board, ou demandez à Claude de restaurer une version enregistrée (board_restore) ou de supprimer le board (board_delete).</Text>
-          </Banner>
-        ) : null}
+    <BoardContext value={context}>
+      <AppShell topNav={topNav} height="auto" variant="surface">
+        <VStack gap={isEmbed ? 3 : compact ? 4 : 8} padding={isEmbed ? 2 : compact ? 4 : 6}>
+          {header}
+          {toolbar}
+          {offlineBanner}
+          {failureBanner}
 
-        {isEmpty ? (
-          <VStack gap={4} align="center">
-            <EmptyState
-              headingLevel={2}
-              title={board ? 'Ce board est vide' : `Le board « ${id} » n'existe pas encore`}
-              description="Il se remplit en direct quand Claude utilise l'outil MCP board_apply."
-            />
-            <CodeBlock code={EXAMPLE} hasCopyButton={false} hasLanguageLabel={false} />
-          </VStack>
-        ) : null}
-
-        {filtering && allCards.length > 0 && shown.length === 0 ? (
-          <Text color="secondary">{isWall ? hiddenLabel(hidden) : 'Aucune carte ne correspond au filtre.'}</Text>
-        ) : null}
-
-        {loose.length > 0 ? <CardGrid cards={loose} columns={columns} width={width} /> : null}
-
-        {board?.sections.map((section) => {
-          const cards = bySection.get(section.id) ?? EMPTY;
-          // A filter that leaves a section empty hides it: its heading alone would only add noise.
-          if (filtering && cards.length === 0) return null;
-          return (
-            <VStack key={section.id} gap={4}>
-              <VStack gap={1}>
-                <Heading level={2}>{section.title}</Heading>
-                {section.description ? <Text color="secondary">{section.description}</Text> : null}
-              </VStack>
-              {cards.length > 0 ? (
-                <CardGrid cards={cards} columns={columns} width={width} />
-              ) : (
-                <Text type="supporting" color="secondary">
-                  Aucune carte pour l'instant.
-                </Text>
-              )}
+          {isEmpty ? (
+            <VStack gap={4} align="center">
+              <EmptyState
+                headingLevel={2}
+                title={board ? t.empty : t.missing(id)}
+                description={t.emptyDescription}
+              />
+              <CodeBlock code={t.example} hasCopyButton={false} hasLanguageLabel={false} />
             </VStack>
-          );
-        })}
-      </VStack>
-    </AppShell>
+          ) : null}
+
+          {filtering && allCards.length > 0 && shown.length === 0 ? (
+            <Text color="secondary">{isWall ? hiddenLabel(hidden) : t.noMatch}</Text>
+          ) : null}
+
+          {loose.length > 0 ? <CardGrid cards={loose} columns={columns} width={width} /> : null}
+
+          {board?.sections.map((section) => {
+            if (embedSection && section.id !== embedSection) return null;
+            const cards = bySection.get(section.id) ?? EMPTY;
+            // A filter (or an embed's card list) that leaves a section empty hides it: its heading alone would only add noise.
+            if ((filtering || embedCards) && cards.length === 0) return null;
+            return (
+              <VStack key={section.id} gap={isEmbed ? 2 : 4}>
+                <VStack gap={1}>
+                  <Heading level={2}>{section.title}</Heading>
+                  {section.description && !isEmbed ? <Text color="secondary">{section.description}</Text> : null}
+                </VStack>
+                {cards.length > 0 ? (
+                  <CardGrid cards={cards} columns={columns} width={width} />
+                ) : (
+                  <Text type="supporting" color="secondary">
+                    {t.sectionEmpty}
+                  </Text>
+                )}
+              </VStack>
+            );
+          })}
+        </VStack>
+      </AppShell>
+    </BoardContext>
   );
 }

@@ -25,7 +25,7 @@
       {
         "allow": [
           "__boardStore",
-          "__boardMcp", "__boardMcpFactory",
+          "__boardMcp", "__boardMcpFactory", "__boardMcpWorkspaces",
           "__boardSkills",
           "__row"
         ]

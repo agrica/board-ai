@@ -3,9 +3,12 @@
 import { HStack, VStack } from '@astryxdesign/core/Layout';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { Text } from '@astryxdesign/core/Text';
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { z } from 'zod';
 import type { LogContent } from '@/lib/board/schema';
+import { lineKeys, logItem } from '@/lib/board/acks';
+import { AckControl, type Ack, findAck } from './ack';
+import { ShowAll, useShowAll } from './show-all';
 import { SCROLL_HEIGHT } from './status';
 
 type Log = z.infer<typeof LogContent>;
@@ -20,24 +23,16 @@ const LEVEL: Record<Level, { label: string; dot: 'neutral' | 'accent' | 'warning
 
 type Line = Log['lines'][number];
 
-/**
- * Keys from each line's content, numbered among identical lines: a log trimmed with `keep` drops its oldest lines,
- * and index keys would then rewrite every row, which a polite live region reads out again in full.
- */
-export function lineKeys(lines: readonly Line[]): string[] {
-  const seen = new Map<string, number>();
-  return lines.map((line) => {
-    const base = JSON.stringify([line.time ?? '', line.level ?? '', line.text]);
-    const n = seen.get(base) ?? 0;
-    seen.set(base, n + 1);
-    return `${base}#${n}`;
-  });
-}
+// Line keys and ack items come from the shared acks module: the server forgets an ack by the same key
+// the page records it under. Content keys (not indexes) also keep a polite live region from reading
+// every row again when a log trimmed with `keep` drops its oldest lines.
 
 /** How close to the bottom, in pixels of scroll, still counts as "at the bottom" (rounding and sub-pixel layouts). */
 const BOTTOM_SLACK = 8;
 
-export function LogBody({ content, size, label }: { content: Log; size: keyof typeof SCROLL_HEIGHT; label: string }) {
+type AckProps = { card?: string; acks?: readonly Ack[]; onAck?: (item?: string) => void | Promise<boolean>; isWall?: boolean };
+
+export function LogBody({ content, size, label, card = '', acks, onAck, isWall }: { content: Log; size: keyof typeof SCROLL_HEIGHT; label: string } & AckProps) {
   const ref = useRef<HTMLElement>(null);
   // Starts true so a following log opens on its newest line; the user scrolling up turns it off until they come back down.
   const atBottom = useRef(true);
@@ -59,8 +54,21 @@ export function LogBody({ content, size, label }: { content: Log; size: keyof ty
     if (content.follow && el && atBottom.current) el.scrollTop = el.scrollHeight;
   });
 
-  const keys = lineKeys(content.lines);
+  const allKeys = lineKeys(content.lines);
+  const { shown, offset, hidden, showAll } = useShowAll(content.lines, { from: 'end' });
+  const keys = offset ? allKeys.slice(offset) : allKeys;
+  // Revealing the hidden lines adds up to ~1800 rows at once: a live region would queue every one for reading.
+  // The region stays quiet until the next push changes the lines.
+  const [quietLines, setQuietLines] = useState<readonly Line[] | null>(null);
+  const isQuiet = quietLines === content.lines;
+  const revealAll = () => {
+    setQuietLines(content.lines);
+    showAll();
+  };
   return (
+    <VStack gap={1}>
+      {/* Outside the log region: the button is not part of what the region announces. */}
+      <ShowAll hidden={hidden} onShowAll={revealAll} isOlder />
     <VStack
       ref={ref}
       isScrollable
@@ -69,11 +77,11 @@ export function LogBody({ content, size, label }: { content: Log; size: keyof ty
       tabIndex={0}
       role="log"
       aria-label={label}
-      aria-live={content.follow ? 'polite' : 'off'}
+      aria-live={content.follow && !isQuiet ? 'polite' : 'off'}
       aria-relevant="additions"
     >
       {content.lines.length === 0 ? <Text type="supporting" color="secondary">Aucune ligne pour l'instant.</Text> : null}
-      {content.lines.map((line, i) => (
+      {shown.map((line, i) => (
         <HStack key={keys[i]} gap={2} align="start">
           {line.time ? (
             <Text type="code" color="secondary" textWrap="nowrap">
@@ -91,8 +99,12 @@ export function LogBody({ content, size, label }: { content: Log; size: keyof ty
           <Text type="code" color={line.level === 'debug' ? 'secondary' : 'primary'} wordBreak="break-word">
             {line.text}
           </Text>
+          {line.level === 'error' ? (
+            <AckControl ack={findAck(acks, card, logItem(keys[i]!))} onAck={onAck ? () => onAck(logItem(keys[i]!)) : undefined} isWall={isWall} what={line.text.slice(0, 80)} />
+          ) : null}
         </HStack>
       ))}
+    </VStack>
     </VStack>
   );
 }

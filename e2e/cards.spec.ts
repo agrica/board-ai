@@ -35,7 +35,11 @@ test('renders one card of every documented type', async ({ page, mcp, board }) =
 
   await openBoard(page, board);
   await expect(page.getByText('Board illisible')).toHaveCount(0);
-  for (const card of cards) await expect(heading(page, card.title)).toBeVisible();
+  // Heavy bodies (charts, figures, maps) render once scrolled into view: bring each card in first.
+  for (const card of cards) {
+    await heading(page, card.title).scrollIntoViewIfNeeded();
+    await expect(heading(page, card.title)).toBeVisible();
+  }
 
   // Renderer-specific evidence that each type drew its content, not only its envelope.
   await expect(page.getByRole('table').first()).toBeVisible();

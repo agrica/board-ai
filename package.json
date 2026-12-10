@@ -18,7 +18,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:a11y": "playwright test e2e/a11y.spec.ts"
   },
   "engines": {
     "node": ">=22.13"
@@ -38,6 +39,7 @@
   },
   "devDependencies": {
     "@astryxdesign/cli": "0.7.22",
+    "@axe-core/playwright": "4.14.1",
     "@modelcontextprotocol/client": "2.5.0",
     "@playwright/test": "1.65.2",
     "@testing-library/react": "16.3.3",

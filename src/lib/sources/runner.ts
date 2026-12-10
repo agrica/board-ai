@@ -1,16 +1,20 @@
 import { watch as fsWatch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, getBoard, patchCards, VersionConflictError, type CardPatchOp } from '@/lib/board/store';
+import { historyFile } from '@/lib/board/history';
 import type { BoardT, CardT } from '@/lib/board/schema';
-import { loadSources, sourcesFile, type LoadedSources, type ResolvedFile, type SystemSourceT } from './config';
-import { readFileSource } from './files';
+import { createBackup, nextBackupDelay, rotateBackups } from './backup';
+import { loadSources, sourcesFile, type LoadedSources, type ResolvedBackup, type ResolvedFile, type ResolvedHttp, type SystemSourceT } from './config';
+import { readFileSource, type FileReading } from './files';
+import { readHttpSource } from './http';
 import { createMetricReader, nodeSystem, SourceError, type SystemReader } from './system';
 import { filePatch, metricPatch } from './writer';
 
 /**
- * Feeds cards from local sources declared in sources.json: system metrics on a timer and files
- * on change. It only reads (node:os, fs.statfs, files inside declared roots) and writes through
- * the store; it never runs a command.
+ * Feeds cards from local sources declared in sources.json: system metrics and HTTP sources on a
+ * timer, files on change; and makes the optional scheduled backup. It only reads (node:os,
+ * fs.statfs, files inside declared roots, GET on allow-listed local hosts) and writes through the
+ * store or into the backup folder; it never runs a command.
  */
 
 export interface RunnerDeps {
@@ -20,6 +24,10 @@ export interface RunnerDeps {
   watch: (dir: string, listener: (event: string, filename: string | Buffer | null) => void) => FSWatcher;
   log: (message: string) => void;
   now: () => Date;
+  readHttp: (source: ResolvedHttp) => Promise<FileReading>;
+  createBackup: typeof createBackup;
+  dataDir: string;
+  historyDb: string;
 }
 
 const defaults: RunnerDeps = {
@@ -29,6 +37,13 @@ const defaults: RunnerDeps = {
   watch: (dir, listener) => fsWatch(dir, listener),
   log: (message) => console.error(`[board] sources: ${message}`),
   now: () => new Date(),
+  readHttp: (source) => readHttpSource(source),
+  createBackup,
+  dataDir: DATA_DIR,
+  // A getter: BOARD_HISTORY_DB is read when a backup runs, like the store does.
+  get historyDb() {
+    return historyFile();
+  },
 };
 
 /** Coalesces the bursts of events an editor or a test runner fires for one save. */
@@ -199,6 +214,51 @@ export function createRunner(config: LoadedSources, overrides: Partial<RunnerDep
     later(tick, source.every * 1000);
   }
 
+  function addHttp(source: ResolvedHttp) {
+    const job: Job = {
+      board: source.board,
+      card: source.card,
+      read: async () => {
+        const reading = await deps.readHttp(source);
+        return (card) => filePatch(card, reading, source);
+      },
+    };
+    jobs.push(job);
+    const tick = () => {
+      void run(job).finally(() => {
+        if (!stopped) later(tick, source.every * 1000);
+      });
+    };
+    later(tick, source.every * 1000);
+  }
+
+  let backupRun: Promise<void> | undefined;
+  function addBackup(backup: ResolvedBackup) {
+    const once = async () => {
+      try {
+        const { path: made } = await deps.createBackup({ dataDir: deps.dataDir, historyDb: deps.historyDb, sourcesFile: config.file, dir: backup.dir, history: backup.history, now: deps.now() });
+        const removed = await rotateBackups(backup.dir, backup.keep);
+        deps.log(`backup written: ${path.basename(made)}${removed.length ? ` (${removed.length} old one(s) removed)` : ''}`);
+      } catch (error) {
+        deps.log(`backup failed: ${message(error)}`);
+      }
+    };
+    const tick = () => {
+      if (stopped) return;
+      backupRun = once().finally(() => {
+        backupRun = undefined;
+        if (!stopped) later(tick, backup.every * 1000);
+      });
+    };
+    // Restarts do not reset the clock: the next backup is due "every" after the newest one on disk.
+    void nextBackupDelay(backup.dir, backup.every, deps.now()).then(
+      (delay) => {
+        if (!stopped) later(tick, delay);
+      },
+      (error: unknown) => deps.log(`backup folder unreadable: ${message(error)}`),
+    );
+  }
+
   function addFile(source: ResolvedFile): Job {
     const job: Job = {
       board: source.board,
@@ -251,6 +311,8 @@ export function createRunner(config: LoadedSources, overrides: Partial<RunnerDep
 
   for (const rejected of config.rejected) deps.log(`ignored ${rejected}`);
   for (const source of config.system) addSystem(source);
+  for (const source of config.http ?? []) addHttp(source);
+  if (config.backup) addBackup(config.backup);
   const byFolder = new Map<string, { source: ResolvedFile; job: Job }[]>();
   for (const source of config.files) {
     const dir = path.dirname(source.path);
@@ -269,7 +331,7 @@ export function createRunner(config: LoadedSources, overrides: Partial<RunnerDep
       timers.clear();
       for (const watcher of watchers.values()) watcher.close();
       watchers.clear();
-      await Promise.allSettled(jobs.map((j) => j.running));
+      await Promise.allSettled([...jobs.map((j) => j.running), backupRun]);
     },
   };
 }
@@ -290,7 +352,9 @@ export async function startSources(options: { file?: string; deps?: Partial<Runn
   }
   if (!config) return null;
   const runner = createRunner(config, options.deps);
-  log(`started: ${config.system.length} system and ${config.files.length} file source(s) from ${path.basename(file)}`);
+  log(
+    `started: ${config.system.length} system, ${config.files.length} file and ${config.http?.length ?? 0} HTTP source(s)${config.backup ? ', scheduled backup' : ''} from ${path.basename(file)}`,
+  );
   // First values right away rather than one interval later; failures land on the cards.
   void runner.refresh();
   return runner;

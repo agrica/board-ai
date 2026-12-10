@@ -1,0 +1,97 @@
+{
+  "description": "Suivi d'incident : impact, statut des services, chronologie, éléments, actions",
+  "title": "Incident",
+  "subtitle": "Squelette à remplir",
+  "sections": [
+    {
+      "id": "impact",
+      "title": "Impact"
+    },
+    {
+      "id": "timeline",
+      "title": "Chronologie"
+    },
+    {
+      "id": "evidence",
+      "title": "Éléments"
+    }
+  ],
+  "cards": [
+    {
+      "id": "a-remplir",
+      "title": "Squelette",
+      "span": 12,
+      "content": {
+        "type": "alert",
+        "status": "info",
+        "message": "À remplir",
+        "description": "Ce board est un squelette (incident) : demandez à Claude de le remplir avec des données réelles, puis supprimez cette carte."
+      }
+    },
+    {
+      "id": "summary",
+      "title": "Incident",
+      "section": "impact",
+      "span": 12,
+      "content": {
+        "type": "alert",
+        "status": "warning",
+        "message": "À décrire",
+        "description": "Heure de début et impact"
+      }
+    },
+    {
+      "id": "services",
+      "title": "Services touchés",
+      "section": "impact",
+      "span": 8,
+      "content": {
+        "type": "status",
+        "items": []
+      }
+    },
+    {
+      "id": "error-rate",
+      "title": "Taux d'erreur",
+      "section": "impact",
+      "span": 4,
+      "content": {
+        "type": "kpi",
+        "value": "—",
+        "unit": "%"
+      }
+    },
+    {
+      "id": "events",
+      "title": "Chronologie",
+      "section": "timeline",
+      "span": 12,
+      "content": {
+        "type": "timeline",
+        "scale": "time",
+        "events": []
+      }
+    },
+    {
+      "id": "evidence",
+      "title": "Journal",
+      "section": "evidence",
+      "span": 6,
+      "content": {
+        "type": "log",
+        "lines": [],
+        "follow": true
+      }
+    },
+    {
+      "id": "actions",
+      "title": "Actions",
+      "section": "evidence",
+      "span": 6,
+      "content": {
+        "type": "list",
+        "items": []
+      }
+    }
+  ]
+}

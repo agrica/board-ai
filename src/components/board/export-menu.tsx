@@ -1,0 +1,33 @@
+'use client';
+
+import { DropdownMenu, type DropdownMenuOption } from '@astryxdesign/core/DropdownMenu';
+import { useMemo } from 'react';
+import { cardRows } from '@/lib/board/export';
+import type { CardT } from '@/lib/board/schema';
+
+/** The export route answers with Content-Disposition: attachment, so the page stays where it is. */
+export function exportUrl(board: string, format: 'md' | 'csv' | 'html', card?: string): string {
+  return '/api/boards/' + encodeURIComponent(board) + '/export?format=' + format + (card ? '&card=' + encodeURIComponent(card) : '');
+}
+
+/**
+ * "Exporter" in the top bar: the board as Markdown or as a self-contained HTML page, or one card
+ * with records (table, chart, list...) as CSV. A plain navigation downloads the file; next/link
+ * would try to fetch the route as a page.
+ */
+export function ExportMenu({ board, cards, download = (url) => window.location.assign(url) }: { board: string; cards: CardT[]; download?: (url: string) => void }) {
+  const items = useMemo<DropdownMenuOption[]>(() => {
+    const csv = cards.filter((card) => cardRows(card) !== null);
+    return [
+      { id: 'md', label: 'Markdown (.md)', description: 'Pour des notes, un wiki ou une PR', onClick: () => download(exportUrl(board, 'md')) },
+      { id: 'html', label: 'Page HTML (.html)', description: 'Un fichier autonome, figé à cet instant', onClick: () => download(exportUrl(board, 'html')) },
+      ...(csv.length
+        ? [
+            { type: 'divider' as const },
+            { type: 'section' as const, id: 'csv', title: 'CSV d’une carte', items: csv.map((card) => ({ id: 'csv-' + card.id, label: card.title, onClick: () => download(exportUrl(board, 'csv', card.id)) })) },
+          ]
+        : []),
+    ];
+  }, [board, cards, download]);
+  return <DropdownMenu button={{ label: 'Exporter', variant: 'ghost', size: 'sm' }} items={items} alignment="end" menuMaxHeight={480} />;
+}

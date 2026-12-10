@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { act, cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { CardT } from '@/lib/board/schema';
 import { CardView, HIGHLIGHT_MS } from './card-view';
 
@@ -14,14 +14,22 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+// The heavy bodies load on demand; importing them up front keeps each test's wait short even on a cold run.
+beforeAll(async () => {
+  await Promise.all([import('./chart'), import('./math'), import('./gauge'), import('./figure')]);
+});
+
+
 const base = { id: 'c', title: 'Titre', updatedAt: '2026-12-10T08:00:00Z' } as const;
 const logLines = (n: number) => Array.from({ length: n }, (_, i) => ({ text: `ligne ${i}` }));
 const rowOf = (text: string) => screen.getAllByText(text).map((el) => el.parentElement);
 const logCard = (n: number, at: string): CardT => ({ ...base, title: 'Journal', updatedAt: at, content: { type: 'log', follow: true, lines: logLines(n) } });
 
 describe('new card types', () => {
-  it('renders markdown math as MathML and keeps the prose', () => {
+  it('renders markdown math as MathML and keeps the prose', async () => {
     const { container } = render(<CardView card={{ ...base, content: { type: 'markdown', markdown: 'Aire $\\pi r^2$ ici.\n\n$$\n\\frac{a}{b}\n$$' } }} />);
+    // KaTeX is loaded on demand, the first time a text holds a formula.
+    await waitFor(() => expect(container.querySelectorAll('math')).toHaveLength(2));
     const maths = container.querySelectorAll('math');
     expect(maths).toHaveLength(2);
     expect(maths[0]!.querySelector('mi')?.textContent).toBe('π');
@@ -30,20 +38,20 @@ describe('new card types', () => {
     expect(screen.getByText(/Aire/)).toBeTruthy();
   });
 
-  it('falls back to the source for a broken markdown formula', () => {
+  it('falls back to the source for a broken markdown formula', async () => {
     const { container } = render(<CardView card={{ ...base, content: { type: 'markdown', markdown: 'Voir $\\frac{a$ ici' } }} />);
+    expect(await screen.findByText('$\\frac{a$')).toBeTruthy();
     expect(container.querySelector('math')).toBeNull();
-    expect(screen.getByText('$\\frac{a$')).toBeTruthy();
   });
 
-  it('renders a math card with its caption, and the error for an invalid formula', () => {
+  it('renders a math card with its caption, and the error for an invalid formula', async () => {
     const { container } = render(<CardView card={{ ...base, content: { type: 'math', latex: 'e^{i\\pi}+1=0', caption: 'Identité d’Euler' } }} />);
+    expect(await screen.findByText('Identité d’Euler')).toBeTruthy();
     expect(container.querySelector('math[display="block"]')).toBeTruthy();
-    expect(screen.getByText('Identité d’Euler')).toBeTruthy();
     cleanup();
     const broken = render(<CardView card={{ ...base, content: { type: 'math', latex: '\\frac{a' } }} />);
+    expect(await screen.findByText(/^Formule invalide/)).toBeTruthy();
     expect(broken.container.querySelector('math')).toBeNull();
-    expect(screen.getByText(/^Formule invalide/)).toBeTruthy();
   });
 
   it.each([
@@ -51,8 +59,9 @@ describe('new card types', () => {
     ['\\url{https://evil.example}'],
     ['<script>alert(1)</script>'],
     ['\\htmlClass{x}{y} \\htmlData{onclick=alert(1)}{z}'],
-  ])('neutralizes %s in a formula', (latex) => {
+  ])('neutralizes %s in a formula', async (latex) => {
     const { container } = render(<CardView card={{ ...base, content: { type: 'math', latex } }} />);
+    await waitFor(() => expect(container.querySelector('math') ?? screen.queryByText(/^Formule invalide/)).toBeTruthy());
     expect(container.querySelector('a, script, [href], [onclick], [class~="x"]')).toBeNull();
     // The source survives only as text (the MathML annotation), escaped, never as markup.
     expect(container.innerHTML).not.toMatch(/<a[\s>]|<script|\shref=|\sonclick=/i);
@@ -67,7 +76,7 @@ describe('new card types', () => {
     expect(lines.map((l) => l.getAttribute('data-diff'))).toEqual(['header', 'removed', 'added', null]);
   });
 
-  it('draws gauges with their value and status as text', () => {
+  it('draws gauges with their value and status as text', async () => {
     const { container } = render(
       <CardView
         card={{
@@ -82,7 +91,7 @@ describe('new card types', () => {
         }}
       />,
     );
-    expect(screen.getByText('92 %')).toBeTruthy();
+    expect(await screen.findByText('92 %')).toBeTruthy();
     expect(screen.getByText('Erreur')).toBeTruthy();
     expect(screen.getByText('pic')).toBeTruthy();
     // An out-of-range value is printed as is; the arc is clamped to the full scale.
@@ -171,7 +180,7 @@ describe('new card types', () => {
     expect(screen.getByRole('region', { name: 'Sprint' })).toBeTruthy();
   });
 
-  it('draws a figure as a labelled SVG image', () => {
+  it('draws a figure as a labelled SVG image', async () => {
     const { container } = render(
       <CardView
         card={{
@@ -189,7 +198,7 @@ describe('new card types', () => {
         }}
       />,
     );
-    const svg = screen.getByRole('img', { name: /^Cercle : Figure de 3 éléments/ });
+    const svg = await screen.findByRole('img', { name: /^Cercle : Figure de 3 éléments/ });
     expect(svg.tagName.toLowerCase()).toBe('svg');
     expect(screen.getByText('x² + y² = 1')).toBeTruthy();
     expect(container.querySelector('ellipse')).toBeTruthy();
@@ -224,8 +233,9 @@ describe('new card types', () => {
     expect(screen.queryByLabelText('Mis à jour')).toBeNull();
   });
 
-  it('does not highlight a refresh that leaves the card as it was', () => {
-    const card: CardT = { ...base, content: { type: 'kpi', value: 1 } };
+  it('does not highlight a refresh that only confirms a staleAfter card', () => {
+    // The store keeps updatedAt for an unchanged resend, except on staleAfter cards, which it re-stamps as fresh.
+    const card: CardT = { ...base, staleAfter: 600, content: { type: 'kpi', value: 1 } };
     const { rerender } = render(<CardView card={card} />);
     rerender(<CardView card={{ ...card, updatedAt: '2026-12-10T08:01:00Z', content: { type: 'kpi', value: 1 } }} />);
     expect(screen.queryByLabelText('Mis à jour')).toBeNull();

@@ -29,14 +29,13 @@ jobs:
     needs: check-tag
     uses: ./.github/workflows/ci.yml
 
-  release:
+  # Builds and smoke-tests the release with no secret and no OIDC permission: pnpm install and
+  # pnpm build run third-party code, which could tamper with the runner (PATH, .npmrc). Later jobs
+  # only receive the archives as an artifact and run no project code.
+  build:
     needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,7 +46,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+      # Hoisted: every package sits at the top of node_modules, where package-release.mjs finds and
+      # bundles it into board-ai.tgz (pnpm's symlinked layout would leave dependencies out of it).
+      # Set in pnpm-workspace.yaml, not as an install flag: pnpm 12 checks node_modules before `pnpm build`
+      # and reinstalls it with the configured (isolated) linker when only the install command said hoisted.
+      - run: printf '\nnodeLinker: hoisted\n' >> pnpm-workspace.yaml
+      - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: node scripts/package-release.mjs "$GITHUB_REF_NAME"
       - name: Smoke test the release folder
@@ -59,7 +63,59 @@ jobs:
           cd release
           tar -czf "board-ai-$GITHUB_REF_NAME.tar.gz" "board-ai-$GITHUB_REF_NAME"
           zip -qr "board-ai-$GITHUB_REF_NAME.zip" "board-ai-$GITHUB_REF_NAME"
-          sha256sum board-ai-*.tar.gz board-ai-*.zip > SHA256SUMS.txt
+          # The npx package: a fixed asset name, so .../releases/latest/download/board-ai.tgz always
+          # names the newest release. Distribution stays on GitHub: nothing is published to npm.
+          npm pack "./board-ai-$GITHUB_REF_NAME" --pack-destination .
+          mv board-ai-*.tgz board-ai.tgz
+          sha256sum board-ai-*.tar.gz board-ai-*.zip board-ai.tgz > SHA256SUMS.txt
+      # Runs the package the way users will (npx on the tarball) with its data in a temporary folder,
+      # and checks the board answers on loopback before anything is published.
+      - name: Smoke test npx on board-ai.tgz
+        shell: bash
+        env:
+          BOARD_HOME: ${{ runner.temp }}/board-home
+          BOARD_NO_OPEN: '1'
+        run: |
+          # From an empty folder: inside the repo, npm would resolve the path against the project root.
+          mkdir -p "$RUNNER_TEMP/npx" && cp release/board-ai.tgz "$RUNNER_TEMP/npx/"
+          (cd "$RUNNER_TEMP/npx" && exec npx --yes ./board-ai.tgz --port 3457 --no-open) > "$RUNNER_TEMP/npx.log" 2>&1 &
+          pid=$!
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3457/ > /dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          kill "$pid" 2>/dev/null || true
+          if [ -z "$ok" ]; then cat "$RUNNER_TEMP/npx.log"; exit 1; fi
+          test -d "$BOARD_HOME" || { echo "launcher did not use BOARD_HOME"; cat "$RUNNER_TEMP/npx.log"; exit 1; }
+      # Only the archives travel: the tarball keeps file modes, which an artifact of the folder would lose.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            release/board-ai-*.tar.gz
+            release/board-ai-*.zip
+            release/board-ai.tgz
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  # Attests and publishes the archives built above; checks out nothing and runs no project code.
+  github-release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Check the archives against their checksums
+        shell: bash
+        run: cd release && sha256sum -c SHA256SUMS.txt
       # Lets users check an archive was built by this workflow from this tag:
       # gh attestation verify <file> -R jmorille/board-ai
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -67,9 +123,12 @@ jobs:
           subject-path: |
             release/board-ai-*.tar.gz
             release/board-ai-*.zip
+            release/board-ai.tgz
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release/board-ai-*.tar.gz release/board-ai-*.zip release/SHA256SUMS.txt \
+          gh release create "$GITHUB_REF_NAME" release/board-ai-*.tar.gz release/board-ai-*.zip release/board-ai.tgz release/SHA256SUMS.txt \
             --title "Board AI $GITHUB_REF_NAME" --generate-notes --verify-tag
+

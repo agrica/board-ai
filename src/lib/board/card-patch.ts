@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { jsonEqual } from './equal';
 import { CardContent, CardInput, type CardInputT } from './schema';
 
 /**
@@ -69,7 +70,7 @@ export function arrayFields(type: string): string[] {
     .map(([key]) => key);
 }
 
-const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+const same = jsonEqual;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Applies array ops to a content object (mutated in place). Validation of the result is the caller's job. */

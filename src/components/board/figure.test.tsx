@@ -1,11 +1,19 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { beforeAll, afterEach, describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import type { FigureContent } from '@/lib/board/schema';
 import { FigureView, niceStep } from './figure';
+import { labelPoint } from './figure-geo';
+import { projectLat } from './geo';
 
 afterEach(cleanup);
+
+// The heavy bodies load on demand; importing them up front keeps each test's wait short even on a cold run.
+beforeAll(async () => {
+  await import('./figure-geo');
+});
+
 
 type Figure = z.infer<typeof FigureContent>;
 const view = { xMin: 0, xMax: 10, yMin: 0, yMax: 5 };
@@ -98,5 +106,48 @@ describe('FigureView', () => {
     const { container } = render(<FigureView content={{ type: 'figure', view: { xMin: 2, xMax: 4, yMin: 2, yMax: 4, axes: true }, shapes: [] }} size="md" label="F" />);
     expect(container.querySelectorAll('line')).toHaveLength(2);
     expect(screen.getByRole('img', { name: /Figure de 0 élément,/ })).toBeTruthy();
+  });
+});
+
+describe('maps', () => {
+  it('projects latitudes', () => {
+    expect(projectLat(45, 'equirect')).toBe(45);
+    expect(projectLat(0, 'mercator')).toBeCloseTo(0);
+    expect(projectLat(60, 'mercator')).toBeGreaterThan(60);
+    // Clamped near the poles, so polar rings stay finite.
+    expect(Number.isFinite(projectLat(90, 'mercator'))).toBe(true);
+  });
+
+  it('labels a country at its mainland', () => {
+    expect(labelPoint({ iso: 'X', name: 'X', polygons: [[[0, 0, 1, 0, 1, 1]], [[10, 10, 20, 10, 20, 20, 10, 20]]] })).toEqual([15, 15]);
+  });
+
+  it('loads the country outlines only for a map and fills region shapes', async () => {
+    const content: Figure = {
+      type: 'figure',
+      view: { geo: { projection: 'mercator', region: 'europe' } },
+      shapes: [
+        { kind: 'region', iso: 'FRA', color: 'ok', label: '98 %' },
+        { kind: 'region', iso: 'ZZZ', color: 1, label: 'inconnu' },
+        { kind: 'point', x: 2.35, y: 48.86, label: 'Paris' },
+      ],
+    };
+    const { container } = render(<FigureView content={content} size="md" label="Couverture" />);
+    expect(screen.getByRole('img', { name: /^Couverture : Carte, longitudes de -25 à 45, latitudes de 34 à 72, 2 pays colorés \(98 %, inconnu\)/ })).toBeTruthy();
+    await waitFor(() => expect(container.querySelector('[data-iso="FRA"]')).toBeTruthy());
+    expect(container.querySelector('[data-iso="FRA"]')?.getAttribute('fill')).toBe('var(--color-text-success)');
+    expect(container.querySelector('[data-iso="DEU"]')?.getAttribute('fill')).toBe('var(--color-background-muted)');
+    expect(screen.getByText('98 %')).toBeTruthy();
+    expect(screen.queryByText('inconnu')).toBeNull();
+    expect(screen.getByText('Paris')).toBeTruthy();
+  });
+
+  it('draws a world map without regions and no map for a plain figure', async () => {
+    const { container } = render(<FigureView content={{ type: 'figure', view: { geo: { projection: 'equirect' } }, shapes: [] }} size="sm" label="Monde" />);
+    expect(screen.getByRole('img', { name: 'Monde : Carte, longitudes de -180 à 180, latitudes de -58 à 84' })).toBeTruthy();
+    await waitFor(() => expect(container.querySelectorAll('[data-iso]').length).toBeGreaterThan(150));
+    cleanup();
+    const plain = render(<FigureView content={{ type: 'figure', view, shapes: [] }} size="sm" label="Plan" />);
+    expect(plain.container.querySelector('[data-geo]')).toBeNull();
   });
 });

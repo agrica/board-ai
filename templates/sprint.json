@@ -1,0 +1,132 @@
+{
+  "description": "Sprint : avancement, burndown, tableau des tâches, planning",
+  "title": "Sprint",
+  "subtitle": "Squelette à remplir",
+  "sections": [
+    {
+      "id": "overview",
+      "title": "Avancement"
+    },
+    {
+      "id": "work",
+      "title": "Tâches"
+    },
+    {
+      "id": "plan",
+      "title": "Planning"
+    }
+  ],
+  "cards": [
+    {
+      "id": "a-remplir",
+      "title": "Squelette",
+      "span": 12,
+      "content": {
+        "type": "alert",
+        "status": "info",
+        "message": "À remplir",
+        "description": "Ce board est un squelette (sprint) : demandez à Claude de le remplir avec des données réelles, puis supprimez cette carte."
+      }
+    },
+    {
+      "id": "remaining-days",
+      "title": "Jours restants",
+      "section": "overview",
+      "span": 3,
+      "content": {
+        "type": "kpi",
+        "value": "—"
+      }
+    },
+    {
+      "id": "burn",
+      "title": "Points terminés",
+      "section": "overview",
+      "span": 6,
+      "content": {
+        "type": "progress",
+        "items": [
+          {
+            "label": "Points terminés",
+            "value": 0,
+            "max": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "blockers",
+      "title": "Blocages",
+      "section": "overview",
+      "span": 3,
+      "content": {
+        "type": "kpi",
+        "value": 0
+      }
+    },
+    {
+      "id": "burndown",
+      "title": "Burndown",
+      "section": "overview",
+      "span": 12,
+      "content": {
+        "type": "chart",
+        "kind": "line",
+        "x": "day",
+        "series": [
+          {
+            "key": "remaining",
+            "label": "Restant"
+          },
+          {
+            "key": "ideal",
+            "label": "Idéal"
+          }
+        ],
+        "data": []
+      }
+    },
+    {
+      "id": "board",
+      "title": "Tableau",
+      "section": "work",
+      "span": 12,
+      "content": {
+        "type": "kanban",
+        "columns": [
+          {
+            "id": "todo",
+            "label": "À faire"
+          },
+          {
+            "id": "doing",
+            "label": "En cours",
+            "status": "info"
+          },
+          {
+            "id": "review",
+            "label": "En revue",
+            "status": "warning"
+          },
+          {
+            "id": "done",
+            "label": "Fait",
+            "status": "ok"
+          }
+        ],
+        "items": []
+      }
+    },
+    {
+      "id": "plan",
+      "title": "Planning",
+      "section": "plan",
+      "span": 12,
+      "content": {
+        "type": "timeline",
+        "scale": "time",
+        "events": []
+      }
+    }
+  ]
+}

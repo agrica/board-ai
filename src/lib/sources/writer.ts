@@ -1,6 +1,7 @@
 import type { CardPatchOp } from '@/lib/board/store';
 import type { CardT, StatusT, ToneT } from '@/lib/board/schema';
-import type { ResolvedFile, SystemSourceT } from './config';
+import type { SystemSourceT } from './config';
+import type { CsvTable } from './csv';
 import type { FileReading, JunitSummary } from './files';
 import { gib, SourceError, type MetricReading } from './system';
 
@@ -163,8 +164,27 @@ function junitPatch(card: CardT, s: JunitSummary): Patch {
   }
 }
 
-export function filePatch(card: CardT, reading: FileReading, source: ResolvedFile): Patch {
+/** CSV feeds the three card types it fits: a kpi (one value), a table (rows) and a chart (data rows). */
+function csvPatch(card: CardT, table: CsvTable, column: string | undefined): Patch {
+  switch (card.content.type) {
+    case 'kpi': {
+      const value = column === undefined ? undefined : table.rows.at(-1)?.[column];
+      if (value === undefined || value === null) throw new SourceError(`no value in column "${column ?? ''}" of the last row`);
+      return { content: { value } };
+    }
+    case 'table':
+      return { content: { rows: table.rows.slice(-1000) } };
+    case 'chart':
+      return { content: { data: table.rows.slice(-2000) } };
+    default:
+      return unsupported(card, 'CSV rows (use kpi, table or chart)');
+  }
+}
+
+/** Where a reading lands: only "into" matters here, so file and HTTP sources share this. */
+export function filePatch(card: CardT, reading: FileReading, source: { into?: string }): Patch {
   if (reading.kind === 'junit') return junitPatch(card, reading.summary);
+  if (reading.kind === 'csv') return csvPatch(card, reading.table, reading.column);
   const into = source.into ?? DEFAULT_INTO[card.content.type];
   if (!into) return unsupported(card, 'a file value without "into"');
   if (into === 'type') throw new SourceError('"into" cannot be "type": a source never changes the card type');

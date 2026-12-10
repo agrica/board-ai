@@ -301,7 +301,7 @@ describe('startSources', () => {
     expect(r).not.toBeNull();
     started.push(r!);
     expect(logs[0]).toContain('ignored files.0 (m/x)');
-    expect(logs[1]).toBe('started: 1 system and 0 file source(s) from sources.json');
+    expect(logs[1]).toBe('started: 1 system, 0 file and 0 HTTP source(s) from sources.json');
     await vi.waitFor(async () => expect((await card('m', 'mem'))?.content).toMatchObject({ value: 60 }));
   });
 

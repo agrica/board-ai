@@ -9,14 +9,19 @@ export type Only = 'all' | 'issues';
 export type Filter = { only: Only; q: string };
 
 const BAD = new Set(['warning', 'warn', 'error', 'critical', 'fatal']);
+/** The subset desktop notifications fire on: a warning is worth a glance at the board, not an interruption. */
+const ERROR = new Set(['error', 'critical', 'fatal']);
 
 type Bag = Record<string, unknown>;
+/** Which status words count: every problem (BAD) or errors only (ERROR). */
+type Level = (value: unknown) => boolean;
 const isBag = (value: unknown): value is Bag => typeof value === 'object' && value !== null && !Array.isArray(value);
-const isBad = (value: unknown) => typeof value === 'string' && BAD.has(value.toLowerCase());
+const isBad: Level = (value) => typeof value === 'string' && BAD.has(value.toLowerCase());
+const isErr: Level = (value) => typeof value === 'string' && ERROR.has(value.toLowerCase());
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
 /** Thresholds are steps ({ at, status }), the one shape the schema and the sources writer produce; the last step reached decides. */
-function crossesThreshold(item: Bag): boolean {
+function crossesThreshold(item: Bag, level: Level): boolean {
   const value = num(item.value);
   if (value === undefined || !Array.isArray(item.thresholds)) return false;
   const reached = item.thresholds
@@ -26,25 +31,37 @@ function crossesThreshold(item: Bag): boolean {
     .toSorted((a, b) => a.at - b.at)
     .filter((step) => value >= step.at)
     .at(-1);
-  return reached !== undefined && isBad(reached.status);
+  return reached !== undefined && level(reached.status);
 }
 
-function elementIsProblem(element: unknown): boolean {
+function elementIsProblem(element: unknown, level: Level): boolean {
   if (!isBag(element)) return false;
-  return isBad(element.status) || isBad(element.tone) || isBad(element.level) || crossesThreshold(element);
+  return level(element.status) || level(element.tone) || level(element.level) || crossesThreshold(element, level);
 }
 
-function tableHasProblem(content: Bag): boolean {
+function tableHasProblem(content: Bag, level: Level): boolean {
   if (!Array.isArray(content.columns) || !Array.isArray(content.rows)) return false;
   const keys = content.columns.filter((col) => isBag(col) && col.format === 'status' && typeof col.key === 'string').map((col) => (col as Bag).key as string);
-  return keys.length > 0 && content.rows.some((row) => isBag(row) && keys.some((key) => isBad(row[key])));
+  return keys.length > 0 && content.rows.some((row) => isBag(row) && keys.some((key) => level(row[key])));
 }
 
 /** Kanban-like content: an item sitting in a column flagged warning or error (e.g. "Bloqué"). */
-function columnHasProblem(content: Bag): boolean {
+function columnHasProblem(content: Bag, level: Level): boolean {
   if (!Array.isArray(content.columns) || !Array.isArray(content.items)) return false;
-  const bad = new Set(content.columns.filter((col) => isBag(col) && isBad(col.status)).map((col) => (col as Bag).id));
+  const bad = new Set(content.columns.filter((col) => isBag(col) && level(col.status)).map((col) => (col as Bag).id));
   return bad.size > 0 && content.items.some((item) => isBag(item) && bad.has(item.column));
+}
+
+/** The card's tone, its content's own status, or any of its entries, read at the given level. */
+function cardHas(card: CardT, level: Level): boolean {
+  if (level(card.tone)) return true;
+  const content: unknown = card.content;
+  if (!isBag(content)) return false;
+  if (elementIsProblem(content, level) || tableHasProblem(content, level) || columnHasProblem(content, level)) return true;
+  return ['items', 'events', 'lines'].some((field) => {
+    const list = content[field];
+    return Array.isArray(list) && list.some((element) => elementIsProblem(element, level));
+  });
 }
 
 /**
@@ -70,15 +87,16 @@ export function isStale(card: Pick<CardT, 'updatedAt' | 'staleAfter'>, now: numb
  * the server render has no clock the client would agree with.
  */
 export function isProblem(card: CardT, now?: number): boolean {
-  if (isBad(card.tone)) return true;
   if (now !== undefined && isStale(card, now)) return true;
-  const content: unknown = card.content;
-  if (!isBag(content)) return false;
-  if (elementIsProblem(content) || tableHasProblem(content) || columnHasProblem(content)) return true;
-  return ['items', 'events', 'lines'].some((field) => {
-    const list = content[field];
-    return Array.isArray(list) && list.some(elementIsProblem);
-  });
+  return cardHas(card, isBad);
+}
+
+/**
+ * Error level only (error, critical, fatal), staleness aside: the same structural reading as isProblem,
+ * so a card the "Problèmes" view shows in error is exactly one a desktop notification fires for.
+ */
+export function isError(card: CardT): boolean {
+  return cardHas(card, isErr);
 }
 
 /** Fields that hold identifiers, enums or URLs: matching them would surface cards for words nobody reads. */

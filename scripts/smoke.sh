@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Smoke test of a packaged release folder: starts it the way a user would (node start.mjs)
 # and checks what a unit test cannot see: the standalone bundle boots, the MCP endpoint
-# answers, the loopback guard holds and the security headers survive the standalone build.
+# answers, the loopback guard holds, the security headers and the per-request CSP nonce survive
+# the standalone build, the CLI (templates, new) works from the release, the HTML export carries
+# its stylesheets and the npx launcher starts from the packaged package.json.
 # Usage: bash scripts/smoke.sh <release dir>   (e.g. release/board-ai-ci)
 set -euo pipefail
 
@@ -46,4 +48,26 @@ echo "host guard ok"
 
 headers="$(curl -fsS -o /dev/null -D - "$base/")" || fail "header request failed"
 grep -qi '^x-frame-options: *DENY' <<<"$headers" || fail "X-Frame-Options DENY missing"
+# proxy.ts must survive the standalone build: a per-request nonce policy that forbids framing.
+grep -qi "^content-security-policy:.*'nonce-" <<<"$headers" || fail "CSP with a nonce missing"
+grep -qi "^content-security-policy:.*frame-ancestors 'none'" <<<"$headers" || fail "CSP frame-ancestors missing"
 echo "headers ok"
+
+# The CLI runs from the release with its lib/ modules and templates/.
+(cd "$dir" && node board.mjs templates) | grep -q '^incident' || fail "board.mjs templates did not list the templates"
+(cd "$dir" && PORT="$port" node board.mjs new incident smoke-incident) >/dev/null || fail "board.mjs new failed"
+echo "cli ok"
+
+# The HTML export inlines the Astryx stylesheets read from node_modules: they must be in the release.
+html="$(curl -fsS "$base/api/boards/smoke-incident/export?format=html")" || fail "HTML export failed"
+grep -q -- '--spacing-4' <<<"$html" || fail "HTML export has no Astryx tokens (stylesheets missing from the release?)"
+if grep -qi '<script' <<<"$html"; then fail "HTML export contains a script"; fi
+echo "html export ok"
+
+# The npx launcher runs from the release and forwards to the CLI.
+# Compare the exact path: a loose match on "home" also passes with the per-user fallback
+# (/home/runner/.local/share/board-ai on CI), so it would not catch an ignored BOARD_HOME.
+data_dir="$(cd "$dir" && BOARD_HOME="$tmp/home" node bin/board-ai.mjs data-dir)" || fail "bin/board-ai.mjs data-dir failed"
+[ "$data_dir" = "$tmp/home" ] || fail "bin/board-ai.mjs data-dir printed $data_dir, not BOARD_HOME ($tmp/home)"
+grep -q '"bundleDependencies"' "$dir/package.json" || fail "release package.json is not the npm package"
+echo "launcher ok"

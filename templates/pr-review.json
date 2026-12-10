@@ -1,0 +1,77 @@
+{
+  "description": "Revue de pull request : vérifications, taille, fichiers modifiés, commentaires ouverts",
+  "title": "Revue de PR",
+  "subtitle": "Squelette à remplir",
+  "sections": [
+    {
+      "id": "state",
+      "title": "État"
+    },
+    {
+      "id": "changes",
+      "title": "Changements"
+    },
+    {
+      "id": "review",
+      "title": "Revue"
+    }
+  ],
+  "cards": [
+    {
+      "id": "a-remplir",
+      "title": "Squelette",
+      "span": 12,
+      "content": {
+        "type": "alert",
+        "status": "info",
+        "message": "À remplir",
+        "description": "Ce board est un squelette (revue de PR) : demandez à Claude de le remplir avec des données réelles, puis supprimez cette carte."
+      }
+    },
+    {
+      "id": "checks",
+      "title": "Vérifications",
+      "section": "state",
+      "span": 9,
+      "content": {
+        "type": "status",
+        "items": [
+          {
+            "label": "CI",
+            "status": "unknown"
+          }
+        ]
+      }
+    },
+    {
+      "id": "size",
+      "title": "Taille",
+      "section": "state",
+      "span": 3,
+      "content": {
+        "type": "kpi",
+        "value": "—"
+      }
+    },
+    {
+      "id": "files",
+      "title": "Fichiers",
+      "section": "changes",
+      "span": 12,
+      "content": {
+        "type": "tree",
+        "nodes": []
+      }
+    },
+    {
+      "id": "comments",
+      "title": "Commentaires ouverts",
+      "section": "review",
+      "span": 12,
+      "content": {
+        "type": "list",
+        "items": []
+      }
+    }
+  ]
+}

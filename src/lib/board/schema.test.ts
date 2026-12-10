@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Board, CARD_TYPES, CardContent, CardInput, Id } from './schema';
+import { Board, BoardSettings, CARD_TYPES, CardContent, CardInput, checkPromptAnswer, Feedback, FeedbackInput, figureBounds, Id, isoTime } from './schema';
 
 const card = (content: unknown, extra: Record<string, unknown> = {}) => ({ id: 'c1', title: 'Card', content, ...extra });
 
@@ -232,7 +232,221 @@ describe('skill documentation', () => {
       expect(result.success, `invalid example: ${block.slice(0, 80)}`).toBe(true);
       if (result.success) types.add(result.data.type);
     }
-    expect([...types].toSorted()).toEqual(['alert', 'chart', 'code', 'figure', 'gauge', 'kanban', 'kpi', 'list', 'log', 'markdown', 'math', 'metadata', 'progress', 'status', 'table', 'timeline']);
+    expect([...types].toSorted()).toEqual(['alert', 'chart', 'code', 'figure', 'gauge', 'kanban', 'kpi', 'list', 'log', 'markdown', 'math', 'metadata', 'progress', 'prompt', 'quiz', 'status', 'table', 'timeline', 'tree']);
     expect([...types].toSorted()).toEqual(CARD_TYPES.toSorted());
+  });
+});
+
+describe('links between cards and boards', () => {
+  it.each(['card:build', 'board:ops', 'board:ops#disk-c', 'HTTPS://example.com'])('accepts %s', (href) => {
+    expect(issue({ type: 'list', items: [{ label: 'x', href }] })).toBeNull();
+  });
+
+  it.each(['card:', 'card:Build', 'board:ops#', 'board:ops#a#b', 'card:a b', 'cards:x'])('rejects %s', (href) => {
+    expect(issue({ type: 'list', items: [{ label: 'x', href }] })).toContain('card:<id>');
+  });
+});
+
+describe('envelope', () => {
+  it('accepts an owner, a drill-down and a group', () => {
+    const parsed = CardInput.parse(card({ type: 'kpi', value: 1 }, { owner: 'ci-agent', detail: { board: 'ops', card: 'disk' }, group: 'pipeline' }));
+    expect(parsed.detail).toEqual({ board: 'ops', card: 'disk' });
+  });
+
+  it.each([{ owner: 'CI Agent' }, { detail: { card: 'x' } }, { detail: { board: 'ops', extra: 1 } }, { group: '' }])('rejects %j', (extra) => {
+    expect(CardInput.safeParse(card({ type: 'kpi', value: 1 }, extra)).success).toBe(false);
+  });
+});
+
+describe('presentation settings', () => {
+  const at = '2026-01-01T00:00:00Z';
+  const board = (present: unknown) => ({ id: 'main', title: 'Main', columns: 12, sections: [{ id: 'ci', title: 'CI' }], cards: [], createdAt: at, updatedAt: at, version: 1, present });
+
+  it('accepts a known section and follow', () => {
+    expect(BoardSettings.safeParse({ title: 'T', columns: 12, sections: [], present: { follow: true } }).success).toBe(true);
+    expect(Board.safeParse(board({ section: 'ci', follow: true })).success).toBe(true);
+  });
+
+  it('names an unknown presented section', () => {
+    expect(Board.safeParse(board({ section: 'ops' })).error?.issues[0]?.message).toBe('Unknown section "ops" (sections: ci).');
+  });
+});
+
+describe('feedback', () => {
+  it('accepts an ack of a card or of an item and stamps it', () => {
+    expect(FeedbackInput.safeParse({ card: 'api', kind: 'ack' }).success).toBe(true);
+    expect(Feedback.safeParse({ card: 'api', item: 'DB', kind: 'ack', at: '2026-12-10T08:00:00Z' }).success).toBe(true);
+  });
+
+  it.each([{ card: 'api', kind: 'like' }, { card: 'api', kind: 'ack', item: '' }, { card: 'api', kind: 'ack', extra: 1 }])('rejects %j', (value) => {
+    expect(FeedbackInput.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('chart options', () => {
+  it('accepts annotations, a y range, hidden series and zoom', () => {
+    expect(
+      issue({
+        type: 'chart',
+        kind: 'line',
+        x: 'day',
+        series: [{ key: 'v', hidden: true }],
+        data: [{ day: 'lun', v: 1 }],
+        yDomain: [0, 100],
+        zoom: true,
+        annotations: [
+          { kind: 'line', axis: 'y', value: 90, label: 'seuil', status: 'error' },
+          { kind: 'line', axis: 'x', value: 'lun' },
+          { kind: 'band', from: 'lun', to: 'mar' },
+          { kind: 'band', axis: 'y', from: 10, to: 20, status: 'ok' },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it('rejects an inverted y range, a text y position, annotations on a pie and too many annotations', () => {
+    const base = { type: 'chart', kind: 'line', x: 'day', series: [{ key: 'v' }], data: [{ day: 'lun', v: 1 }] };
+    expect(issue({ ...base, yDomain: [5, 5] })).toContain('min < max');
+    expect(issue({ ...base, annotations: [{ kind: 'line', axis: 'y', value: 'haut' }] })).toBe('A y-axis annotation takes a number (got "haut").');
+    expect(issue({ ...base, annotations: [{ kind: 'band', axis: 'y', from: 1, to: 'x' }] })).toContain('takes a number');
+    expect(issue({ ...base, kind: 'pie', annotations: [{ kind: 'line', axis: 'y', value: 1 }] })).toContain('no axes');
+    expect(issue({ ...base, annotations: Array.from({ length: 21 }, () => ({ kind: 'line', axis: 'y', value: 1 })) })).not.toBeNull();
+    expect(issue({ ...base, annotations: [{ kind: 'arrow', axis: 'y', value: 1 }] })).not.toBeNull();
+  });
+});
+
+const event = (extra: Record<string, unknown>) => ({ time: '2026-12-10T08:00:00Z', label: 'E', ...extra });
+
+describe('timeline time scale', () => {
+
+  it('accepts bars, milestones and lanes', () => {
+    expect(issue({ type: 'timeline', scale: 'time', events: [event({ end: '2026-12-10T09:00:00Z', lane: 'CI' }), event({ start: '2026-12-10', lane: 'QA' }), event({})] })).toBeNull();
+    // Free-text times stay fine on the list scale.
+    expect(issue({ type: 'timeline', events: [{ time: 'J-3', label: 'x', end: 'demain' }] })).toBeNull();
+  });
+
+  it('requires ISO starts and ends in order on the time scale', () => {
+    expect(issue({ type: 'timeline', scale: 'time', events: [{ time: 'J-3', label: 'x' }] })).toBe('On the time scale each event needs an ISO start (got "J-3").');
+    expect(issue({ type: 'timeline', scale: 'time', events: [event({ end: 'demain' })] })).toContain('end must be an ISO date-time');
+    expect(issue({ type: 'timeline', scale: 'time', events: [event({ end: '2026-12-09T08:00:00Z' })] })).toContain('is before start');
+    expect(issue({ type: 'timeline', scale: 'time', events: [event({ start: '2026-13-45' })] })).toContain('ISO start');
+  });
+
+  it('caps the lanes at 12', () => {
+    const events = Array.from({ length: 13 }, (_, i) => event({ lane: `l${i}` }));
+    expect(issue({ type: 'timeline', events })).toBe('At most 12 lanes (got 13).');
+  });
+
+  it('reads ISO dates and refuses free text', () => {
+    expect(isoTime('2026-12-10')).toBe(Date.parse('2026-12-10'));
+    expect(isoTime('2026-12-10T08:00:00.5+01:00')).not.toBeNull();
+    expect(isoTime('J-3')).toBeNull();
+    expect(isoTime('2026-02-30T99:99')).toBeNull();
+  });
+});
+
+describe('prompt', () => {
+  const fields = [
+    { id: 'pick', kind: 'choice', label: 'Choix', options: ['a', 'b'], required: true },
+    { id: 'many', kind: 'choice', label: 'Plusieurs', options: ['x', 'y', 'z'], multiple: true },
+    { id: 'ok', kind: 'checkbox', label: 'Accord' },
+    { id: 'n', kind: 'number', label: 'Nombre', min: 1, max: 5 },
+    { id: 't', kind: 'text', label: 'Texte', min: 2, max: 10 },
+  ];
+  const prompt = (extra: Record<string, unknown> = {}) => ({ type: 'prompt', question: 'Q ?', fields, ...extra });
+
+  it('accepts every field kind, open or answered', () => {
+    expect(issue(prompt({ submitLabel: 'Valider' }))).toBeNull();
+    expect(issue(prompt({ state: 'answered', answer: { values: { pick: 'a', many: ['x', 'z'], ok: true, n: 3, t: 'salut' }, at: '2026-12-10T08:00:00Z' } }))).toBeNull();
+    // "answered" without values would pass for the user having sent an empty form.
+    expect(issue(prompt({ state: 'answered' }))).toMatch(/must carry the answer/);
+  });
+
+  it.each([
+    [{ fields: [] }, 'too_small'],
+    [{ fields: [{ id: 'c', kind: 'choice', label: 'C' }] }, 'needs options'],
+    [{ fields: [{ id: 'c', kind: 'text', label: 'C', options: ['a', 'b'] }] }, 'options only apply'],
+    [{ fields: [{ id: 'c', kind: 'text', label: 'C', multiple: true }] }, 'multiple only applies'],
+    [{ fields: [{ id: 'c', kind: 'checkbox', label: 'C', min: 1 }] }, 'min and max only apply'],
+    [{ fields: [{ id: 'c', kind: 'number', label: 'C', min: 5, max: 1 }] }, 'is below min'],
+    [{ fields: [{ id: 'c', kind: 'choice', label: 'C', options: ['a', 'a'] }] }, 'Duplicate options: a'],
+    [{ fields: [fields[2], fields[2]] }, 'Duplicate field ids: ok'],
+    [{ answer: { values: {}, at: 'x' } }, 'must have state "answered"'],
+    [{ state: 'answered', answer: { values: { pick: 'c' }, at: 'x' } }, '"c" is not an option'],
+  ])('rejects %j', (extra, message) => {
+    const result = CardInput.safeParse(card(prompt(extra)));
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((i) => i.message + i.code).join(' ')).toContain(message);
+  });
+
+  it('checks answer values against the fields', () => {
+    const f = fields as Parameters<typeof checkPromptAnswer>[0];
+    expect(checkPromptAnswer(f, { pick: 'a' })).toEqual([]);
+    expect(checkPromptAnswer(f, {})).toEqual(['"Choix" is required.']);
+    expect(checkPromptAnswer(f, { pick: 'a', other: 1 })).toEqual(['Unknown field "other".']);
+    expect(checkPromptAnswer(f, { pick: ['a'] })).toEqual(['"Choix" takes a single option.']);
+    expect(checkPromptAnswer(f, { pick: 'a', many: ['x', 'w'] })).toEqual(['"w" is not an option of "Plusieurs" (options: x, y, z).']);
+    expect(checkPromptAnswer(f, { pick: 'a', ok: 'yes' })).toEqual(['"Accord" takes true or false.']);
+    expect(checkPromptAnswer(f, { pick: 'a', n: 9 })).toEqual(['"Nombre" must be between 1 and 5 (got 9).']);
+    expect(checkPromptAnswer(f, { pick: 'a', n: 'trois' })).toEqual(['"Nombre" takes a number.']);
+    expect(checkPromptAnswer(f, { pick: 'a', t: 'x' })).toEqual(['"Texte" must be 2 to 10 characters long (got 1).']);
+    expect(checkPromptAnswer(f, { pick: 'a', t: 3 })).toEqual(['"Texte" takes text.']);
+    expect(checkPromptAnswer([{ id: 'yes', kind: 'checkbox', label: 'Oui', required: true }], { yes: false })).toEqual(['"Oui" is required.']);
+    expect(checkPromptAnswer([{ id: 'm', kind: 'choice', label: 'M', options: ['a', 'b'], multiple: true, required: true }], { m: [] })).toEqual(['"M" is required.']);
+    expect(checkPromptAnswer([{ id: 'n', kind: 'number', label: 'N', max: 3 }], { n: 4 })).toEqual(['"N" must be between -∞ and 3 (got 4).']);
+  });
+});
+
+describe('quiz', () => {
+  it('accepts open and multiple-choice questions', () => {
+    expect(issue({ type: 'quiz', reveal: 'one-by-one', questions: [{ id: 'q1', prompt: '$1+1$', choices: ['1', '2'], answer: '2', explanation: 'car' }, { id: 'q2', prompt: 'Pourquoi ?', answer: 'Parce que.' }] })).toBeNull();
+  });
+
+  it('rejects an answer outside the choices, duplicate ids, no questions or too many', () => {
+    expect(issue({ type: 'quiz', questions: [{ id: 'q1', prompt: 'p', choices: ['a', 'b'], answer: 'c' }] })).toBe('The answer "c" is not one of the choices of "q1".');
+    expect(issue({ type: 'quiz', questions: [{ id: 'q', prompt: 'p', answer: 'a' }, { id: 'q', prompt: 'p', answer: 'a' }] })).toBe('Duplicate question ids: q.');
+    expect(issue({ type: 'quiz', questions: [] })).not.toBeNull();
+    expect(issue({ type: 'quiz', questions: Array.from({ length: 51 }, (_, i) => ({ id: `q${i}`, prompt: 'p', answer: 'a' })) })).not.toBeNull();
+    expect(issue({ type: 'quiz', reveal: 'random', questions: [{ id: 'q', prompt: 'p', answer: 'a' }] })).not.toBeNull();
+  });
+});
+
+describe('tree', () => {
+  it('accepts a forest with links and statuses', () => {
+    expect(issue({ type: 'tree', nodes: [{ id: 'a', label: 'A', status: 'ok', isOpen: true }, { id: 'b', parent: 'a', label: 'B', href: 'card:x', meta: '3' }, { id: 'c', label: 'C' }] })).toBeNull();
+  });
+
+  it('names an unknown parent, duplicates and cycles', () => {
+    expect(issue({ type: 'tree', nodes: [{ id: 'a', parent: 'z', label: 'A' }] })).toBe('Unknown parent "z" for node "a".');
+    expect(issue({ type: 'tree', nodes: [{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }] })).toBe('Duplicate node ids: a.');
+    expect(issue({ type: 'tree', nodes: [{ id: 'a', parent: 'b', label: 'A' }, { id: 'b', parent: 'a', label: 'B' }] })).toBe('Cycle in the tree: a → b → a.');
+    expect(issue({ type: 'tree', nodes: [{ id: 'a', parent: 'a', label: 'A' }] })).toBe('Cycle in the tree: a → a.');
+    // A node hanging below a cycle is not itself reported.
+    expect(issue({ type: 'tree', nodes: [{ id: 'a', parent: 'b', label: 'A' }, { id: 'b', parent: 'a', label: 'B' }, { id: 'c', parent: 'a', label: 'C' }] })).toBe('Cycle in the tree: a → b → a.');
+  });
+
+  it('caps the node count', () => {
+    expect(issue({ type: 'tree', nodes: Array.from({ length: 1001 }, (_, i) => ({ id: `n${i}`, label: 'n' })) })).not.toBeNull();
+  });
+});
+
+describe('figure maps', () => {
+  it('accepts a map framed by its region or by bounds, with regions', () => {
+    expect(issue({ type: 'figure', view: { geo: { projection: 'mercator', region: 'europe' } }, shapes: [{ kind: 'region', iso: 'FRA', color: 'ok', label: 'FR' }, { kind: 'point', x: 2.35, y: 48.86 }] })).toBeNull();
+    expect(issue({ type: 'figure', view: { xMin: -10, xMax: 30, yMin: 35, yMax: 60, geo: { projection: 'equirect' } }, shapes: [{ kind: 'region', iso: 'DEU', color: 3 }] })).toBeNull();
+    expect(figureBounds({ geo: {} })).toEqual({ xMin: -180, xMax: 180, yMin: -58, yMax: 84 });
+    expect(figureBounds({ geo: { region: 'europe' } }).xMin).toBe(-25);
+  });
+
+  it('rejects regions without a map, bad codes, partial bounds and frames off the globe', () => {
+    const view = { xMin: 0, xMax: 10, yMin: 0, yMax: 5 };
+    expect(issue({ type: 'figure', view, shapes: [{ kind: 'region', iso: 'FRA', color: 1 }] })).toContain('set view.geo first');
+    expect(issue({ type: 'figure', view: { geo: { projection: 'equirect' } }, shapes: [{ kind: 'region', iso: 'fr', color: 1 }] })).toContain('alpha-3');
+    expect(issue({ type: 'figure', view: { geo: { projection: 'equirect' } }, shapes: [{ kind: 'region', iso: 'FRA' }] })).not.toBeNull();
+    expect(issue({ type: 'figure', view: { xMin: 0, geo: { projection: 'equirect' } }, shapes: [] })).toContain('all four bounds');
+    expect(issue({ type: 'figure', view: { xMin: 0, xMax: 1 }, shapes: [] })).toBe('view needs xMin, xMax, yMin and yMax (missing: yMin, yMax).');
+    expect(issue({ type: 'figure', view: { xMin: -200, xMax: 0, yMin: 0, yMax: 10, geo: { projection: 'equirect' } }, shapes: [] })).toContain('-180..180');
+    expect(issue({ type: 'figure', view: { xMin: 0, xMax: 10, yMin: 0, yMax: 89, geo: { projection: 'mercator' } }, shapes: [] })).toContain('-85..85');
+    expect(issue({ type: 'figure', view: { geo: { projection: 'robinson' } }, shapes: [] })).not.toBeNull();
   });
 });

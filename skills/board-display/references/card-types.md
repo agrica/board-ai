@@ -13,6 +13,9 @@ Every card has the same envelope, then a `content` object whose `type` picks the
   "tone": "success",             // optional: neutral | info | success | warning | error
   "source": "pnpm test",         // optional provenance, shown in the footer
   "staleAfter": 900,             // optional, seconds (10 to 2592000): past it the card says "Périmé depuis …"
+  "owner": "ci-agent",           // optional id of who maintains the card, shown in the footer ("Responsable : …")
+  "detail": { "board": "ci-details", "card": "failures" },  // optional drill-down: the card shows "Détails →"
+  "group": "pipeline",           // optional: cards of one section sharing a group show as one block of tabs
   "content": { "type": "..." }
 }
 ```
@@ -65,7 +68,7 @@ Formats: `text` (default), `number` (localized), `percent` (0.42 → 42 %), `dat
 { "type": "list", "items": [
   { "label": "Fix login redirect", "description": "#482 · review requested", "meta": "2 h", "status": "warning", "href": "https://example.com/pr/482" } ] }
 ```
-`ordered: true` numbers the items. `href` must be `http(s)://…`, `/path` or `#anchor`.
+`ordered: true` numbers the items. `href` must be `http(s)://…`, `/path`, `#anchor`, `card:<id>` (scrolls to a card of this board) or `board:<id>` / `board:<id>#<card>` (opens another board, at a card). The same link forms work in kanban items and tree nodes.
 
 ## chart
 
@@ -76,6 +79,18 @@ Formats: `text` (default), `number` (localized), `percent` (0.42 → 42 %), `dat
 ```
 `x` and every series `key` must be fields of the `data` rows. `kind`: `line` (trends), `area` (volumes, use `stacked` for parts of a whole), `bar` (comparisons, `stacked` allowed), `pie` (exactly one series, at most ~6 slices). Use `size: "lg"` and `span` ≥ 6 for readable charts.
 
+```json
+{ "type": "chart", "kind": "line", "x": "t", "unit": "%", "yDomain": [0, 100], "zoom": true,
+  "series": [ { "key": "cpu", "label": "CPU" }, { "key": "mem", "label": "Mémoire", "hidden": true } ],
+  "annotations": [
+    { "kind": "line", "axis": "y", "value": 90, "label": "seuil", "status": "error" },
+    { "kind": "line", "axis": "x", "value": "10:05", "label": "déploiement" },
+    { "kind": "band", "from": "10:10", "to": "10:20", "label": "incident", "status": "warning" } ],
+  "data": [ { "t": "10:00", "cpu": 40, "mem": 61 }, { "t": "10:05", "cpu": 72, "mem": 63 }, { "t": "10:10", "cpu": 95, "mem": 70 },
+            { "t": "10:15", "cpu": 91, "mem": 72 }, { "t": "10:20", "cpu": 55, "mem": 66 } ] }
+```
+Interactivity: the user toggles series (their choice survives live patches); `hidden: true` starts a series switched off. A range slider appears past 60 points or with `zoom: true` (never on a wall). `annotations` (at most 20, not on pie): `line` at a y value (threshold) or an x category (event), `band` from/to on x (default, a window) or `"axis": "y"` (a value range); y positions are numbers. `yDomain` fixes the y range ([min, max]). Line and area charts with more than ~300 points are thinned for drawing (extremes kept); screen readers get a text summary (min, max, last value per series).
+
 ## timeline
 
 ```json
@@ -84,6 +99,14 @@ Formats: `text` (default), `number` (localized), `percent` (0.42 → 42 %), `dat
   { "time": "2026-12-10T08:15:00Z", "label": "Error spike", "description": "checkout 5xx", "status": "error" } ] }
 ```
 Most recent last. `time` can be free text ("J-3", "Sprint 12").
+
+```json
+{ "type": "timeline", "scale": "time", "events": [
+  { "time": "2026-12-08T09:00:00Z", "end": "2026-12-09T18:00:00Z", "label": "Build", "lane": "CI", "status": "ok" },
+  { "time": "2026-12-09T10:00:00Z", "start": "2026-12-09T10:00:00Z", "end": "2026-12-11T12:00:00Z", "label": "Recette", "lane": "QA", "status": "warning" },
+  { "time": "2026-12-11T14:00:00Z", "label": "Mise en prod", "lane": "Ops" } ] }
+```
+`"scale": "time"` draws the events on a time axis with a live "maintenant" marker: an event with `end` is a bar from `start` (default `time`) to `end`, without `end` a milestone. Every start and end must then be ISO, with start ≤ end. `lane` puts events on named rows (at most 12 lanes); overlapping events in a lane stack. Use `size: "lg"` for many events.
 
 ## metadata
 
@@ -175,3 +198,49 @@ Oldest first, at most 2000 lines. `level`: `debug` | `info` | `warn` | `error`. 
     { "kind": "text", "x": -1, "y": 1.3, "text": "cos² + sin² = 1" } ] }
 ```
 Declarative geometry in data coordinates (y up). `view` sets the visible range (`xMin < xMax`, `yMin < yMax`); `equalAspect` keeps circles round. Shapes (at most 200, drawn in order): `point` {x, y}, `segment` / `vector` (arrow) {from, to}, `line` (infinite) {through: two distinct points}, `circle` {center, r}, `polygon` {points ≥ 3, fill}, `polyline` {points 2-2000}, `text` {x, y, text}; most take an optional `label`. `color` is a palette index 0-9 or a status, never a CSS color. At most 10000 polygon/polyline points in total. Set `description` for screen readers.
+
+```json
+{ "type": "figure", "description": "Taux de couverture par pays",
+  "view": { "geo": { "projection": "mercator", "region": "europe" } },
+  "shapes": [
+    { "kind": "region", "iso": "FRA", "color": "ok", "label": "98 %" },
+    { "kind": "region", "iso": "DEU", "color": "warning", "label": "81 %" },
+    { "kind": "region", "iso": "ESP", "color": 2 },
+    { "kind": "point", "x": 2.35, "y": 48.86, "label": "Paris", "color": "info" } ] }
+```
+Maps: `view.geo` draws country borders (Natural Earth 1:110m) and makes coordinates `[longitude, latitude]` in degrees (point `x` = longitude, `y` = latitude). `projection`: `equirect` or `mercator` (latitudes within ±85). Omit the four bounds to frame `region` (`world`, default, or `europe`), or give all four in degrees. `region` shapes fill a country by ISO 3166-1 alpha-3 code (`FRA`, `DEU`, …) and are only valid with `view.geo`; an unknown code draws nothing.
+
+## prompt
+
+```json
+{ "type": "prompt", "question": "Quelle stratégie de **migration** voulez-vous ?",
+  "fields": [
+    { "id": "strategy", "kind": "choice", "label": "Stratégie", "options": ["Big bang", "Progressive", "Reporter"], "required": true },
+    { "id": "targets", "kind": "choice", "label": "Environnements", "options": ["dev", "staging", "prod"], "multiple": true },
+    { "id": "backup", "kind": "checkbox", "label": "Sauvegarder avant" },
+    { "id": "window", "kind": "number", "label": "Fenêtre (heures)", "min": 1, "max": 12 },
+    { "id": "notes", "kind": "text", "label": "Remarques", "max": 500 } ],
+  "submitLabel": "Valider" }
+```
+Asks the user a question in the board: 1 to 10 fields; `choice` needs `options` (2-20, `multiple` for several), `min`/`max` bound a number or a text length, a required `checkbox` must be checked. The user's answer is stored in the card (`state: "answered"`, `answer: { values, at }`) and the form turns read-only; wait for it with `board_await_answer`. Do not write `state` or `answer` yourself (they are dropped with a warning, and a patch setting them is refused). Sending the same question again keeps the answer; to ask again, use a new card id, change the question, or patch `{"content": {"state": null, "answer": null}}`.
+
+## quiz
+
+```json
+{ "type": "quiz", "reveal": "one-by-one", "questions": [
+  { "id": "q1", "prompt": "Dérivée de $x^2$ ?", "choices": ["$x$", "$2x$", "$x^3/3$"], "answer": "$2x$", "explanation": "$(x^n)' = n x^{n-1}$" },
+  { "id": "q2", "prompt": "Que vaut $\\int_0^1 x\\,dx$ ?", "answer": "$\\frac{1}{2}$" } ] }
+```
+At most 50 questions; markdown and LaTeX in prompts, answers and explanations. With `choices` the answer must be one of them and the user picks before revealing; without, the answer is simply revealed. `reveal`: `all` (default, every question with its own button) or `one-by-one` (one question at a time, with a score).
+
+## tree
+
+```json
+{ "type": "tree", "nodes": [
+  { "id": "src", "label": "src", "meta": "128 fichiers" },
+  { "id": "lib", "parent": "src", "label": "lib", "status": "ok" },
+  { "id": "api", "parent": "src", "label": "api", "isOpen": false },
+  { "id": "auth", "parent": "api", "label": "auth.ts", "status": "error", "meta": "3 tests en échec", "href": "card:failures" },
+  { "id": "users", "parent": "api", "label": "users.ts", "status": "ok" } ] }
+```
+A hierarchy (files, services, a work breakdown): a flat list where `parent` names another node (it must exist; no cycles), at most 1000 nodes. Roots start open, other nodes closed unless `isOpen: true`; a collapsed node shows the worst status below it ("En dessous : Erreur"). Keyboard: arrows move and open/close, Enter follows `href`.

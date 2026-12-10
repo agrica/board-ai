@@ -1,9 +1,14 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import type { ReactNode } from 'react';
 import type { z } from 'zod';
-import type { FigureContent } from '@/lib/board/schema';
+import { figureBounds, type FigureContent } from '@/lib/board/schema';
+import { projectLat } from './geo';
 import { formatNumber, HEIGHT, markColor } from './status';
+
+/** The country outlines weigh about 140 KB: only a figure with view.geo fetches them. */
+const GeoLayer = dynamic(() => import('./figure-geo').then((m) => m.GeoLayer), { loading: () => null });
 
 type Figure = z.infer<typeof FigureContent>;
 type Shape = Figure['shapes'][number];
@@ -37,9 +42,13 @@ function ticks(min: number, max: number): number[] {
 }
 
 export function FigureView({ content, size, label }: { content: Figure; size: keyof typeof HEIGHT; label: string }) {
-  const { xMin, xMax, yMin, yMax, grid, axes, equalAspect } = content.view;
+  const { grid, axes, geo } = content.view;
+  const { xMin, xMax, yMin, yMax } = figureBounds(content.view);
+  // On a map, y is a latitude drawn through the projection, and the drawing keeps the map's proportions.
+  const py = (y: number) => (geo ? projectLat(y, geo.projection) : y);
+  const equalAspect = content.view.equalAspect || geo !== undefined;
   const w = xMax - xMin;
-  const h = yMax - yMin;
+  const h = py(yMax) - py(yMin);
   // Axes sit at 0, clamped into the view; tick labels go below the x axis and left of the y axis, so an axis on the
   // bottom or left edge (any first-quadrant view) needs room outside the plot or its labels are clipped.
   const ax = Math.min(Math.max(0, xMin), xMax);
@@ -59,7 +68,7 @@ export function FigureView({ content, size, label }: { content: Figure; size: ke
   const ox = left + (innerW - w * sx) / 2;
   const oy = bottom + (innerH - h * sy) / 2;
   const X = (x: number) => ox + (x - xMin) * sx;
-  const Y = (y: number) => height - oy - (y - yMin) * sy;
+  const Y = (y: number) => height - oy - (py(y) - py(yMin)) * sy;
   const P = ([x, y]: XY) => `${X(x)},${Y(y)}`;
 
   const background: ReactNode[] = [];
@@ -161,6 +170,9 @@ export function FigureView({ content, size, label }: { content: Figure; size: ke
             {caption(shape.points.at(-1)![0], shape.points.at(-1)![1], shape.label, color, 'l')}
           </g>
         );
+      case 'region':
+        // Filled by the map layer, which holds the country outlines.
+        return null;
       case 'text':
         return (
           <text key={i} x={X(shape.x)} y={Y(shape.y)} fill={shape.color === undefined ? 'var(--color-text-primary)' : color} fontSize={FONT} textAnchor="middle" dominantBaseline="middle">
@@ -174,7 +186,14 @@ export function FigureView({ content, size, label }: { content: Figure; size: ke
     }
   };
 
-  const summary = content.description ?? `Figure de ${content.shapes.length} élément${content.shapes.length > 1 ? 's' : ''}, x de ${formatNumber(xMin)} à ${formatNumber(xMax)}, y de ${formatNumber(yMin)} à ${formatNumber(yMax)}`;
+  const regions = content.shapes.filter((s): s is Extract<Shape, { kind: 'region' }> => s.kind === 'region');
+  const named = regions.map((r) => r.label).filter(Boolean);
+  const summary =
+    content.description ??
+    (geo
+      ? `Carte, longitudes de ${formatNumber(xMin)} à ${formatNumber(xMax)}, latitudes de ${formatNumber(yMin)} à ${formatNumber(yMax)}${regions.length ? `, ${regions.length} pays colorés${named.length ? ` (${named.join(', ')})` : ''}` : ''}`
+      : `Figure de ${content.shapes.length} élément${content.shapes.length > 1 ? 's' : ''}, x de ${formatNumber(xMin)} à ${formatNumber(xMax)}, y de ${formatNumber(yMin)} à ${formatNumber(yMax)}`);
+  const plot = { x: X(xMin), y: Y(yMax), width: X(xMax) - X(xMin), height: Y(yMin) - Y(yMax) };
   return (
     <svg
       viewBox={`0 0 ${WIDTH} ${height}`}
@@ -184,6 +203,7 @@ export function FigureView({ content, size, label }: { content: Figure; size: ke
       aria-label={`${label} : ${summary}`}
       style={{ maxHeight: HEIGHT[size] * (equalAspect ? 1.5 : 1), display: 'block', overflow: 'hidden' }}
     >
+      {geo ? <GeoLayer X={X} Y={Y} plot={plot} regions={regions.map((r) => ({ iso: r.iso, color: markColor(r.color), label: r.label }))} /> : null}
       {background}
       {content.shapes.map(draw)}
     </svg>

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { CardT } from '@/lib/board/schema';
 import { CardView } from './card-view';
 
@@ -10,6 +10,12 @@ vi.mock('recharts', async (importOriginal) => ({
 }));
 
 afterEach(cleanup);
+
+// The heavy bodies load on demand; importing them up front keeps each test's wait short even on a cold run.
+beforeAll(async () => {
+  await import('./chart');
+});
+
 
 const base = { id: 'c', title: 'Titre', updatedAt: '2026-12-10T08:00:00Z' } as const;
 
@@ -110,6 +116,15 @@ describe('CardView', () => {
     expect(region.getAttribute('tabindex')).toBe('0');
   });
 
+  it('keeps a table inside its scroll box instead of bleeding past it', () => {
+    // The Astryx table bleeds by the --container-padding-* of the Card around it: inside the
+    // scroll box that bleed overflowed and drew a horizontal scrollbar on every table card.
+    render(<CardView card={{ ...base, title: 'Lots', content: { type: 'table', columns: [{ key: 'a', header: 'A' }], rows: [{ a: 'x' }] } }} />);
+    const region = screen.getByRole('region', { name: 'Lots' });
+    expect(region.style.getPropertyValue('--container-padding-inline-start')).toBe('0px');
+    expect(region.style.getPropertyValue('--container-padding-inline-end')).toBe('0px');
+  });
+
   it('spells out the card tone and omits an absent source', () => {
     render(<CardView card={{ ...base, tone: 'error', content: { type: 'metadata', items: [{ label: 'Branche', value: 'main' }] } }} />);
     // The dot's tooltip holds the label too; the visible footer text is what matters here.
@@ -139,7 +154,7 @@ describe('CardView', () => {
 
   const shapes = { line: '.recharts-line-curve', area: '.recharts-area-area', bar: '.recharts-bar-rectangles', pie: '.recharts-pie-sector' } as const;
 
-  it.each(['line', 'area', 'bar', 'pie'] as const)('draws a %s chart with one shape per series', (kind) => {
+  it.each(['line', 'area', 'bar', 'pie'] as const)('draws a %s chart with one shape per series', async (kind) => {
     const { container } = render(
       <CardView
         card={{
@@ -159,16 +174,16 @@ describe('CardView', () => {
         }}
       />,
     );
-    // A pie draws one sector per data row; the other kinds one shape per series.
-    expect(container.querySelectorAll(shapes[kind])).toHaveLength(2);
+    // A pie draws one sector per data row; the other kinds one shape per series. recharts loads on demand.
+    await waitFor(() => expect(container.querySelectorAll(shapes[kind])).toHaveLength(2));
   });
 
-  it('draws a KPI sparkline and colors it by status', () => {
+  it('draws a KPI sparkline and colors it by status', async () => {
     const { container } = render(<CardView card={{ ...base, content: { type: 'kpi', value: '98 %', status: 'warning', sparkline: [1, 3, 2, 5] } }} />);
     expect(screen.getByText('98 %')).toBeTruthy();
-    expect(container.querySelector('.recharts-area-curve')?.getAttribute('stroke')).toBe('var(--color-text-warning)');
+    await waitFor(() => expect(container.querySelector('.recharts-area-curve')?.getAttribute('stroke')).toBe('var(--color-text-warning)'));
     cleanup();
     const ok = render(<CardView card={{ ...base, content: { type: 'kpi', value: 3, sparkline: [1, 2] } }} />);
-    expect(ok.container.querySelector('.recharts-area-curve')?.getAttribute('stroke')).toBe('var(--color-data-categorical-blue)');
+    await waitFor(() => expect(ok.container.querySelector('.recharts-area-curve')?.getAttribute('stroke')).toBe('var(--color-data-categorical-blue)'));
   });
 });

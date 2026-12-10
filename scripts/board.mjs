@@ -7,9 +7,15 @@
  */
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { chmod, lstat, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { backupName, createBackup, dataPaths, loadBoardSchema, restoreBackup } from './lib/backup.mjs';
+import { runBridge } from './lib/bridge.mjs';
+import { claudeHook, DEFAULT_BOARD as HOOK_BOARD, HOOK_TIMEOUT_MS, hookSettings } from './lib/claude-hook.mjs';
+import { desktopConfigPath, runClaude, setup } from './lib/setup.mjs';
+import { listTemplates, loadTemplate } from './lib/templates.mjs';
+import { EXPORT_FORMATS, exportUrl, fetchExport, importPatch } from './lib/transfer.mjs';
 
 /** The revision this client speaks; the server answers with the one it settled on. */
 export const PROTOCOL_VERSION = '2025-11-25';
@@ -37,7 +43,29 @@ export const USAGE = `Usage: board <command> [options]
                                               (a core.hooksPath inside the work tree needs --allow-worktree-hooks)
   git-refresh [--board repo] [--dir .]        What the hooks run: branch, status and recent commits
 
-Write commands accept --expected-version N. The server is BOARD_PUBLIC_URL, or http://127.0.0.1:$PORT (default 3333).`;
+  setup [--desktop] [--check] [--remove] [--dry-run] [--force]
+                                              Register this board's MCP server in Claude Code (user scope)
+                                              and, with --desktop, in Claude Desktop (through mcp-bridge)
+  mcp-bridge [--url <mcp url>]                stdio MCP server relaying to the HTTP endpoint (for Claude Desktop)
+  backup [--out <folder>] [--with-history]    Copy boards, sources.json and (optionally) the history to a folder
+  restore-backup <folder> [--force] [--with-sources]
+                                              Put a backup back through the server (validated; never
+                                              overwrites without --force; sources.json only with
+                                              --with-sources, after showing what it can reach)
+  templates                                   List the skeleton boards
+  new <template> <board>                      Create a board from a template (never overwrites)
+  export <board> [--format md|csv|html] [--card <card>] [-o <file>]
+                                              Download a board (csv needs --card)
+  import-csv <board> <card> <file.csv|-> [--key <column>] [--delimiter ,] [--decimal .] [--encoding utf8]
+                                              Fill a table or chart card from a CSV file; with --key, rows
+                                              with the same key are replaced and others appended
+  claude-hook [--board session] [--print-config]
+                                              Claude Code hook (JSON on stdin): TodoWrite -> plan, Stop -> journal.
+                                              Always exits 0. --print-config prints the settings.json block
+
+Write commands accept --expected-version N. The server is BOARD_PUBLIC_URL, or http://127.0.0.1:$PORT (default 3333).
+Board commands accept --ws <workspace> (or BOARD_WS) to work in a workspace declared in workspaces.json;
+export, backup and restore-backup only cover the default workspace.`;
 
 /** An error whose message is meant for the user as is; code is the process exit code. */
 export class CliError extends Error {
@@ -70,7 +98,7 @@ export function parseSse(text) {
  * A minimal MCP client: initialize once, then tools/call. Handles both response framings the
  * Streamable HTTP transport allows (a JSON body or an SSE stream).
  */
-export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000 }) {
+export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000, endpoint = '/api/mcp' }) {
   let session;
   let protocol;
   let nextId = 1;
@@ -82,7 +110,7 @@ export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000
     if (protocol) headers['mcp-protocol-version'] = protocol;
     let response;
     try {
-      response = await fetch(`${url}/api/mcp`, { method: 'POST', headers, body: JSON.stringify(message), signal: AbortSignal.timeout(timeoutMs) });
+      response = await fetch(`${url}${endpoint}`, { method: 'POST', headers, body: JSON.stringify(message), signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
       throw new CliError(`Cannot reach the board server at ${url} (${error.cause?.code ?? error.cause?.errors?.[0]?.code ?? error.message}). Is it running?`, 3);
     }
@@ -130,12 +158,42 @@ export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000
 }
 
 /** Positional arguments and flags; flags in VALUED take the next argument (or --flag=value). */
-const VALUED = new Set(['keep', 'board', 'dir', 'content-json', 'cards', 'expected-version']);
+const VALUED = new Set(['keep', 'board', 'dir', 'content-json', 'cards', 'expected-version', 'out', 'format', 'card', 'key', 'delimiter', 'decimal', 'encoding', 'url', 'ws']);
+
+/**
+ * The MCP endpoint of a workspace (--ws or BOARD_WS): /api/mcp/<ws>, or /api/mcp for the default
+ * one. Workspaces are declared by the user in workspaces.json; the CLI only picks one.
+ */
+export function mcpEndpoint(flags, env) {
+  const ws = typeof flags.ws === 'string' ? flags.ws : env.BOARD_WS || undefined;
+  if (ws === undefined) return '/api/mcp';
+  if (!BOARD_ID.test(ws)) throw new CliError(`Invalid workspace name "${ws}" (a-z, 0-9, - and _).`, 2);
+  return `/api/mcp/${ws}`;
+}
+/**
+ * export, backup and restore-backup only cover the default workspace: there is no workspace export
+ * route, and the backup copies BOARD_DATA_DIR. Silently ignoring --ws would hand back another
+ * workspace's board or an incomplete backup, so it is refused.
+ */
+function defaultWorkspaceOnly(name, flags, env) {
+  const ws = typeof flags.ws === 'string' ? flags.ws : env.BOARD_WS || undefined;
+  if (ws !== undefined) {
+    const from = typeof flags.ws === 'string' ? '--ws' : 'BOARD_WS';
+    throw new CliError(`"${name}" only covers the default workspace; remove ${from} (workspace "${oneLine(ws)}") to run it.`, 2);
+  }
+}
+
 export function parseArgs(argv) {
   const positional = [];
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === '-o') {
+      const value = argv[++i];
+      if (value === undefined) throw new CliError('-o needs a value.', 2);
+      flags.out = value;
+      continue;
+    }
     if (!arg.startsWith('--') || arg === '--') {
       positional.push(arg);
       continue;
@@ -446,7 +504,7 @@ export async function uninstallHooks({ dir, git = runGit, allowWorktree = false 
 
 async function command({ positional, flags }, io) {
   const [name, ...args] = positional;
-  const client = () => io.client ?? createClient({ url: baseUrl(io.env), fetch: io.fetch, timeoutMs: io.timeoutMs });
+  const client = () => io.client ?? createClient({ url: baseUrl(io.env), fetch: io.fetch, timeoutMs: io.timeoutMs, endpoint: mcpEndpoint(flags, io.env) });
   const out = (text) => io.stdout(`${text}\n`);
   switch (name) {
     case 'get': {
@@ -524,6 +582,154 @@ async function command({ positional, flags }, io) {
       }
       throw new CliError('Usage: board hook install|uninstall [--board repo] [--dir .] [--allow-worktree-hooks]', 2);
     }
+    case 'setup': {
+      if (flags.check && flags.remove) throw new CliError('Use --check or --remove, not both.', 2);
+      const action = flags.check ? 'check' : flags.remove ? 'remove' : 'add';
+      const url = `${baseUrl(io.env)}/api/mcp`;
+      const result = await setup({
+        action,
+        url,
+        desktop: flags.desktop === true,
+        force: flags.force === true,
+        dryRun: flags['dry-run'] === true,
+        node: io.node ?? process.execPath,
+        cli: io.cli ?? fileURLToPath(import.meta.url),
+        claude: io.claude ?? ((claudeArgs) => runClaude(claudeArgs)),
+        ping: () => client().callTool('board_list', {}),
+        desktopFile: io.desktopFile ?? desktopConfigPath({ env: io.env }),
+      });
+      for (const line of result.lines) out(line);
+      return result.ok ? 0 : 1;
+    }
+    case 'mcp-bridge': {
+      const url = typeof flags.url === 'string' ? flags.url : `${baseUrl(io.env)}/api/mcp`;
+      if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) throw new CliError(`--url must be an http(s) URL (got "${url}").`, 2);
+      await runBridge({ url, fetch: io.fetch, input: io.stdinStream ?? process.stdin, write: io.stdout, log: (text) => io.stderr(`[board mcp-bridge] ${text}\n`) });
+      return 0;
+    }
+    case 'backup': {
+      defaultWorkspaceOnly(name, flags, io.env);
+      const now = io.now?.() ?? new Date();
+      const target = path.resolve(io.cwd, typeof flags.out === 'string' ? flags.out : path.join('data', 'backups', backupName(now)));
+      const manifest = await createBackup({ ...dataPaths(io.env, io.cwd), out: target, history: flags['with-history'] === true, now });
+      const parts = [`${manifest.boards.length} board(s)`, ...(manifest.sources ? ['sources.json'] : []), ...(manifest.history ? ['history'] : [])];
+      out(`Backup written to ${target}: ${parts.join(', ')}.`);
+      return 0;
+    }
+    case 'restore-backup': {
+      need(args, 1, 'restore-backup <folder> [--force] [--with-sources]');
+      defaultWorkspaceOnly(name, flags, io.env);
+      const report = await restoreBackup({
+        dir: path.resolve(io.cwd, args[0]),
+        force: flags.force === true,
+        withSources: flags['with-sources'] === true,
+        client: client(),
+        sourcesFile: dataPaths(io.env, io.cwd).sourcesFile,
+        schema: 'schema' in io ? io.schema : await loadBoardSchema(),
+      });
+      for (const line of report) out(line);
+      return 0;
+    }
+    case 'templates': {
+      for (const t of await listTemplates(io.templatesDir)) out(`${t.name.padEnd(12)} ${t.title}${t.description ? ` — ${t.description}` : ''}`);
+      return 0;
+    }
+    case 'new': {
+      need(args, 2, 'new <template> <board>');
+      if (!BOARD_ID.test(args[1])) throw new CliError(`Invalid board "${oneLine(args[1])}": use 1-64 lowercase letters, digits, "-" or "_", starting with a letter or digit.`, 2);
+      let input;
+      try {
+        input = await loadTemplate(args[0], io.templatesDir);
+      } catch (error) {
+        throw new CliError(error.message, 2);
+      }
+      try {
+        out(headline((await client().callTool('board_apply', { ...input, board: args[1], expectedVersion: 0 })).text));
+      } catch (error) {
+        if (error instanceof CliError && /you expected 0/.test(error.message)) throw new CliError(`Board "${args[1]}" already exists: "board new" never overwrites a board. Choose another id.`);
+        throw error;
+      }
+      return 0;
+    }
+    case 'export': {
+      need(args, 1, 'export <board> [--format md|csv|html] [--card <card>] [-o <file>]');
+      defaultWorkspaceOnly(name, flags, io.env);
+      const format = typeof flags.format === 'string' ? flags.format : 'md';
+      if (!EXPORT_FORMATS.includes(format)) throw new CliError(`--format must be one of ${EXPORT_FORMATS.join(', ')} (got "${format}").`, 2);
+      if (!BOARD_ID.test(args[0])) throw new CliError(`Invalid board "${oneLine(args[0])}".`, 2);
+      let body;
+      try {
+        body = await fetchExport({ url: exportUrl(baseUrl(io.env), args[0], { format, card: typeof flags.card === 'string' ? flags.card : undefined }), fetch: io.fetch, timeoutMs: io.timeoutMs });
+      } catch (error) {
+        throw new CliError(error.message, error.unreachable ? 3 : 1);
+      }
+      if (typeof flags.out === 'string') {
+        const file = path.resolve(io.cwd, flags.out);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, body);
+        out(`Exported "${args[0]}" (${format}) to ${file}`);
+      } else io.stdout(body.toString('utf8'));
+      return 0;
+    }
+    case 'import-csv': {
+      need(args, 3, 'import-csv <board> <card> <file.csv|-> [--key <column>] [--delimiter ,] [--decimal .] [--encoding utf8]');
+      const [board, card, source] = args;
+      const encoding = typeof flags.encoding === 'string' ? flags.encoding : 'utf8';
+      if (!['utf8', 'utf-8', 'latin1', 'utf16le'].includes(encoding)) throw new CliError('--encoding must be utf8, latin1 or utf16le.', 2);
+      const decimal = typeof flags.decimal === 'string' ? flags.decimal : '.';
+      if (decimal !== '.' && decimal !== ',') throw new CliError('--decimal must be "." or ",".', 2);
+      let text;
+      if (source === '-') text = await io.stdin();
+      else {
+        try {
+          text = (await readFile(path.resolve(io.cwd, source))).toString(encoding);
+        } catch (error) {
+          throw new CliError(`Cannot read ${source}: ${error.code ?? error.message}`, 2);
+        }
+      }
+      const c = client();
+      const got = await c.callTool('board_get', { board, cards: [card] });
+      let type;
+      try {
+        type = JSON.parse(got.text.split('\n').slice(1).join('\n')).details?.find((d) => d.id === card)?.content?.type;
+      } catch {
+        type = undefined;
+      }
+      if (!type) throw new CliError(`Card "${card}" is not on board "${board}": create it first (a table or chart card).`);
+      let result;
+      try {
+        result = importPatch({ card, text, type, key: typeof flags.key === 'string' ? flags.key : undefined, delimiter: typeof flags.delimiter === 'string' ? flags.delimiter : ',', decimal });
+      } catch (error) {
+        throw new CliError(error.message, 2);
+      }
+      if (!result.count && result.patch.ops) throw new CliError('The file holds no rows to import.', 2);
+      const { text: reply } = await c.callTool('board_patch_cards', { board, patches: [result.patch], ...versionOpt(flags) });
+      out(`${result.count} row(s) imported. ${headline(reply)}`);
+      return 0;
+    }
+    case 'claude-hook': {
+      const board = typeof flags.board === 'string' ? flags.board : HOOK_BOARD;
+      if (!BOARD_ID.test(board)) throw new CliError(`Invalid board "${oneLine(board)}".`, 2);
+      if (flags['print-config']) {
+        out(JSON.stringify(hookSettings({ node: io.node ?? process.execPath, cli: io.cli ?? fileURLToPath(import.meta.url), board }), null, 2));
+        return 0;
+      }
+      // A hook must never slow down or fail Claude: bounded in time, and every error is swallowed.
+      let timer;
+      try {
+        const work = (async () => claudeHook({ raw: await io.stdin(), board, client: client(), now: io.now?.() ?? new Date() }))();
+        const limit = new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`gave up after ${io.hookTimeoutMs ?? HOOK_TIMEOUT_MS} ms`)), io.hookTimeoutMs ?? HOOK_TIMEOUT_MS);
+        });
+        const done = await Promise.race([work, limit]);
+        if (flags.verbose) io.stderr(`board claude-hook: ${done}\n`);
+      } catch (error) {
+        io.stderr(`board claude-hook: ${error.message}\n`);
+      } finally {
+        clearTimeout(timer);
+      }
+      return 0;
+    }
     case undefined:
     case 'help':
       out(USAGE);
@@ -572,7 +778,11 @@ function isMain() {
 
 if (isMain()) {
   const argv = process.argv.slice(2);
-  // git-refresh runs from hooks: a slow or stopped server must never hold up or fail a git command.
-  const code = await run(argv, argv[0] === 'git-refresh' ? { timeoutMs: 3000 } : {});
-  process.exitCode = argv[0] === 'git-refresh' ? 0 : code;
+  // git-refresh and claude-hook run from hooks: a slow or stopped server must never hold up or
+  // fail a git command or Claude.
+  const fromHook = argv[0] === 'git-refresh' || argv[0] === 'claude-hook';
+  const code = await run(argv, fromHook ? { timeoutMs: 3000 } : {});
+  process.exitCode = fromHook ? 0 : code;
+  // A stdin that never closes would otherwise keep the hook process alive.
+  if (argv[0] === 'claude-hook') process.exit(0);
 }

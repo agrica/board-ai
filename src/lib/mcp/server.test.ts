@@ -53,9 +53,12 @@ describe('MCP endpoint', () => {
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     expect(Object.keys(byName).toSorted()).toEqual([
       'board_apply',
+      'board_await_answer',
+      'board_changes',
       'board_clear',
       'board_configure',
       'board_delete',
+      'board_feedback',
       'board_get',
       'board_history',
       'board_list',
@@ -64,7 +67,9 @@ describe('MCP endpoint', () => {
       'board_patch_cards',
       'board_put_cards',
       'board_remove_cards',
+      'board_report',
       'board_restore',
+      'board_snapshot',
     ]);
     expect(byName.board_get?.annotations?.readOnlyHint).toBe(true);
     expect(byName.board_delete?.annotations?.destructiveHint).toBe(true);
