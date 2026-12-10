@@ -1,8 +1,8 @@
 # Board AI
 
-Tableau d'affichage local que Claude (ou tout client MCP) remplit en direct : indicateurs, jauges, statuts, tableaux, graphiques, journaux, kanban, formules et figures. Les données restent sur la machine.
+[![CI](https://github.com/jmorille/board-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmorille/board-ai/actions/workflows/ci.yml?query=branch%3Amain) [![Dernière version](https://img.shields.io/github/v/release/jmorille/board-ai?label=version)](https://github.com/jmorille/board-ai/releases/latest) [![Node.js 24 ou plus](https://img.shields.io/badge/node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/) [![Dernier commit](https://img.shields.io/github/last-commit/jmorille/board-ai/main?label=dernier%20commit)](https://github.com/jmorille/board-ai/commits/main)
 
-[![CI](https://github.com/jmorille/board-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/jmorille/board-ai/actions/workflows/ci.yml)
+Tableau d'affichage local que Claude (ou tout client MCP) remplit en direct : indicateurs, jauges, statuts, tableaux, graphiques, journaux, kanban, formules et figures. Les données restent sur la machine.
 
 ## Démarrer
 
