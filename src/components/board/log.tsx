@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { z } from 'zod';
 import type { LogContent } from '@/lib/board/schema';
 import { lineKeys, logItem } from '@/lib/board/acks';
+import { useMessages } from '@/lib/i18n/react';
 import { AckControl, type Ack, findAck } from './ack';
 import { ShowAll, useShowAll } from './show-all';
 import { SCROLL_HEIGHT } from './status';
@@ -14,12 +15,7 @@ import { SCROLL_HEIGHT } from './status';
 type Log = z.infer<typeof LogContent>;
 type Level = NonNullable<Log['lines'][number]['level']>;
 
-const LEVEL: Record<Level, { label: string; dot: 'neutral' | 'accent' | 'warning' | 'error' }> = {
-  debug: { label: 'DÉBOGAGE', dot: 'neutral' },
-  info: { label: 'INFO', dot: 'accent' },
-  warn: { label: 'ATTENTION', dot: 'warning' },
-  error: { label: 'ERREUR', dot: 'error' },
-};
+const LEVEL_DOT: Record<Level, 'neutral' | 'accent' | 'warning' | 'error'> = { debug: 'neutral', info: 'accent', warn: 'warning', error: 'error' };
 
 type Line = Log['lines'][number];
 
@@ -33,6 +29,7 @@ const BOTTOM_SLACK = 8;
 type AckProps = { card?: string; acks?: readonly Ack[]; onAck?: (item?: string) => void | Promise<boolean>; isWall?: boolean };
 
 export function LogBody({ content, size, label, card = '', acks, onAck, isWall }: { content: Log; size: keyof typeof SCROLL_HEIGHT; label: string } & AckProps) {
+  const t = useMessages().card;
   const ref = useRef<HTMLElement>(null);
   // Starts true so a following log opens on its newest line; the user scrolling up turns it off until they come back down.
   const atBottom = useRef(true);
@@ -80,7 +77,7 @@ export function LogBody({ content, size, label, card = '', acks, onAck, isWall }
       aria-live={content.follow && !isQuiet ? 'polite' : 'off'}
       aria-relevant="additions"
     >
-      {content.lines.length === 0 ? <Text type="supporting" color="secondary">Aucune ligne pour l'instant.</Text> : null}
+      {content.lines.length === 0 ? <Text type="supporting" color="secondary">{t.logEmpty}</Text> : null}
       {shown.map((line, i) => (
         <HStack key={keys[i]} gap={2} align="start">
           {line.time ? (
@@ -90,9 +87,9 @@ export function LogBody({ content, size, label, card = '', acks, onAck, isWall }
           ) : null}
           {line.level ? (
             <HStack gap={1} align="center">
-              <StatusDot variant={LEVEL[line.level].dot} label={LEVEL[line.level].label} />
+              <StatusDot variant={LEVEL_DOT[line.level]} label={t.logLevel[line.level]} />
               <Text type="code" color={line.level === 'debug' ? 'secondary' : 'primary'} weight={line.level === 'error' || line.level === 'warn' ? 'semibold' : undefined}>
-                {LEVEL[line.level].label}
+                {t.logLevel[line.level]}
               </Text>
             </HStack>
           ) : null}

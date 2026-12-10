@@ -3,6 +3,7 @@
 import { InternationalizationProvider } from '@astryxdesign/core/i18n';
 import frFR from '@astryxdesign/core/locales/fr-FR.json';
 import { createContext, type ReactNode, use, useEffect } from 'react';
+import { type Formatters, formatters } from './format';
 import { DEFAULT_LOCALE, LOCALE_TAGS, type Locale, type Messages, messagesFor } from './messages';
 
 const LocaleContext = createContext<Locale>(DEFAULT_LOCALE);
@@ -40,4 +41,9 @@ export function useLocale(): Locale {
 
 export function useMessages(): Messages {
   return messagesFor(useLocale());
+}
+
+/** Number and date formatters of the page language (built once per locale). */
+export function useFormatters(): Formatters {
+  return formatters(useLocale());
 }

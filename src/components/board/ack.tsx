@@ -5,13 +5,13 @@ import { HStack } from '@astryxdesign/core/Layout';
 import { Text } from '@astryxdesign/core/Text';
 import { useState } from 'react';
 import type { FeedbackT } from '@/lib/board/schema';
+import { type Formatters, formatters } from '@/lib/i18n/format';
+import { useFormatters, useMessages } from '@/lib/i18n/react';
 
 export type Ack = FeedbackT;
 
-const clock = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
-
-/** "14:05", in the viewer's time zone. */
-export const ackTime = (at: string) => clock.format(new Date(at));
+/** "14:05", in the viewer's time zone, with the page language's formatters (French by default). */
+export const ackTime = (at: string, f: Formatters = formatters('fr')) => f.time.format(new Date(at));
 
 /** The latest acknowledgement of a card (item undefined) or of one of its items. */
 export function findAck(acks: readonly Ack[] | undefined, card: string, item?: string): Ack | undefined {
@@ -32,10 +32,12 @@ export function findAck(acks: readonly Ack[] | undefined, card: string, item?: s
  */
 export function AckControl({ ack, onAck, isWall, what }: { ack: Ack | undefined; onAck?: () => void | Promise<boolean>; isWall?: boolean; what: string }) {
   const [hasFailed, setHasFailed] = useState(false);
+  const t = useMessages().ack;
+  const f = useFormatters();
   if (!onAck || isWall) {
     return ack ? (
       <Text type="supporting" color="secondary" textWrap="nowrap">
-        {`Acquittée à ${ackTime(ack.at)}`}
+        {t.done(ackTime(ack.at, f))}
       </Text>
     ) : null;
   }
@@ -44,18 +46,18 @@ export function AckControl({ ack, onAck, isWall, what }: { ack: Ack | undefined;
     const result = onAck();
     if (result instanceof Promise) void result.then((ok) => setHasFailed(!ok));
   };
-  const done = ack ? `Acquittée à ${ackTime(ack.at)}` : null;
+  const done = ack ? t.done(ackTime(ack.at, f)) : null;
   return (
     // No gap while the status region is empty, so the button lines up with its neighbours.
     <HStack gap={hasFailed && !ack ? 2 : 0} align="center" wrap="wrap">
-      <Button size="sm" variant="ghost" label={done ? `${done} : ${what}` : `Acquitter : ${what}`} isDisabled={done !== null} onClick={done ? undefined : press}>
-        {done ?? 'Acquitter'}
+      <Button size="sm" variant="ghost" label={done ? t.doneLabel(done, what) : t.actionLabel(what)} isDisabled={done !== null} onClick={done ? undefined : press}>
+        {done ?? t.action}
       </Button>
       {/* Present before any failure, so screen readers announce the message when it appears. */}
       <HStack role="status">
         {hasFailed && !ack ? (
           <Text type="supporting" color="secondary">
-            Acquittement non enregistré, réessayez.
+            {t.failed}
           </Text>
         ) : null}
       </HStack>

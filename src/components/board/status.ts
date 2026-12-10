@@ -1,5 +1,14 @@
 import type { StatusDotVariant } from '@astryxdesign/core/StatusDot';
 import type { StatusT, ToneT } from '@/lib/board/schema';
+import { formatters } from '@/lib/i18n/format';
+import { type Messages, messagesFor } from '@/lib/i18n/messages';
+
+/*
+ * The French labels and formatters below serve the static exports (export-html, export-svg), which stay in French.
+ * Renderers read the page language instead: useMessages().card.status / .tone and useFormatters().
+ */
+const FR = messagesFor('fr');
+const FR_FORMAT = formatters('fr');
 
 export const STATUS_DOT: Record<StatusT, StatusDotVariant> = {
   ok: 'success',
@@ -9,13 +18,7 @@ export const STATUS_DOT: Record<StatusT, StatusDotVariant> = {
   unknown: 'neutral',
 };
 
-export const STATUS_LABEL: Record<StatusT, string> = {
-  ok: 'OK',
-  warning: 'Attention',
-  error: 'Erreur',
-  info: 'Info',
-  unknown: 'Inconnu',
-};
+export const STATUS_LABEL: Record<StatusT, string> = FR.card.status;
 
 export const TONE_DOT: Record<ToneT, StatusDotVariant> = {
   neutral: 'neutral',
@@ -25,13 +28,7 @@ export const TONE_DOT: Record<ToneT, StatusDotVariant> = {
   error: 'error',
 };
 
-export const TONE_LABEL: Record<ToneT, string> = {
-  neutral: 'Information',
-  info: 'Information',
-  success: 'Tout va bien',
-  warning: 'À surveiller',
-  error: 'Problème',
-};
+export const TONE_LABEL: Record<ToneT, string> = FR.card.tone;
 
 /** Series colors from the theme's categorical data palette. */
 export const SERIES_COLORS = ['blue', 'orange', 'purple', 'green', 'pink', 'cyan', 'red', 'teal', 'brown', 'indigo'].map(
@@ -53,26 +50,22 @@ export function markColor(color: number | StatusT | undefined): string {
   return typeof color === 'number' ? SERIES_COLORS[color % SERIES_COLORS.length]! : STATUS_COLOR[color];
 }
 
-/** "12 s", "5 min", "3 h", "2 j": a coarse age, enough to say how stale a card is. */
-export function formatDuration(seconds: number): string {
+/** "12 s", "5 min", "3 h", "2 j" (units of the given locale's messages): a coarse age, enough to say how stale a card is. */
+export function formatDuration(seconds: number, units: Messages['card']['duration'] = FR.card.duration): string {
   const s = Math.max(0, Math.floor(seconds));
-  if (s < 60) return `${s} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min`;
-  if (s < 86_400) return `${Math.floor(s / 3600)} h`;
-  return `${Math.floor(s / 86_400)} j`;
+  if (s < 60) return `${s} ${units.second}`;
+  if (s < 3600) return `${Math.floor(s / 60)} ${units.minute}`;
+  if (s < 86_400) return `${Math.floor(s / 3600)} ${units.hour}`;
+  return `${Math.floor(s / 86_400)} ${units.day}`;
 }
 
 export const HEIGHT = { sm: 180, md: 260, lg: 380 } as const;
 export const SCROLL_HEIGHT = { sm: 220, md: 340, lg: 520 } as const;
 
-const numberFormat = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
-const percentFormat = new Intl.NumberFormat('fr-FR', { style: 'percent', maximumFractionDigits: 1 });
-
-const compactFormat = new Intl.NumberFormat('fr-FR', { notation: 'compact', maximumFractionDigits: 1 });
-
-export const formatNumber = (v: number) => numberFormat.format(v);
-export const formatCompact = (v: number) => compactFormat.format(v);
-export const formatPercent = (v: number) => percentFormat.format(v);
+/** French number formats, for the static exports; renderers use useFormatters(). */
+export const formatNumber = (v: number) => FR_FORMAT.number.format(v);
+export const formatCompact = (v: number) => FR_FORMAT.compact.format(v);
+export const formatPercent = (v: number) => FR_FORMAT.percent.format(v);
 
 export function isIsoDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2})?/.test(value) && !Number.isNaN(Date.parse(value));

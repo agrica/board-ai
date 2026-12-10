@@ -8,6 +8,7 @@ import { Text } from '@astryxdesign/core/Text';
 import { useState } from 'react';
 import type { z } from 'zod';
 import type { QuizContent } from '@/lib/board/schema';
+import { useMessages } from '@/lib/i18n/react';
 import { MarkdownText, mayHoldMath } from './markdown-text';
 
 type Quiz = z.infer<typeof QuizContent>;
@@ -28,12 +29,13 @@ function QuestionView({
   onPick: (choice: string) => void;
   onReveal: () => void;
 }) {
+  const t = useMessages().quiz;
   const isRight = picked !== undefined && picked === question.answer;
   return (
-    <VStack gap={2} role="group" aria-label={`Question ${number}`}>
+    <VStack gap={2} role="group" aria-label={t.question(number)}>
       <MarkdownText>{`**${number}.** ${question.prompt}`}</MarkdownText>
       {question.choices ? (
-        <RadioList label={`Réponses de la question ${number}`} isLabelHidden value={picked ?? ''} onChange={onPick} isDisabled={isRevealed}>
+        <RadioList label={t.choices(number)} isLabelHidden value={picked ?? ''} onChange={onPick} isDisabled={isRevealed}>
           {question.choices.map((choice) => (
             <RadioListItem
               key={choice}
@@ -42,7 +44,7 @@ function QuestionView({
               label={mayHoldMath(choice) ? <MarkdownText>{choice}</MarkdownText> : choice}
               // The typeset label's text is KaTeX markup (or nothing until KaTeX loads): name the radio by its source, without the dollars.
               aria-label={mayHoldMath(choice) ? choice.replaceAll('$', '').trim() : undefined}
-              endContent={isRevealed && choice === question.answer ? <StatusDot variant="success" label="Bonne réponse" /> : undefined}
+              endContent={isRevealed && choice === question.answer ? <StatusDot variant="success" label={t.rightAnswer} /> : undefined}
             />
           ))}
         </RadioList>
@@ -50,15 +52,15 @@ function QuestionView({
       {isRevealed ? (
         <VStack gap={1} role="status">
           <HStack gap={2} align="center">
-            {picked !== undefined ? <StatusDot variant={isRight ? 'success' : 'error'} label={isRight ? 'Juste' : 'Faux'} /> : null}
-            <Text weight="semibold">{picked === undefined ? 'Réponse' : isRight ? 'Juste' : 'Faux'}</Text>
+            {picked !== undefined ? <StatusDot variant={isRight ? 'success' : 'error'} label={isRight ? t.right : t.wrong} /> : null}
+            <Text weight="semibold">{picked === undefined ? t.answer : isRight ? t.right : t.wrong}</Text>
           </HStack>
           <MarkdownText>{question.answer}</MarkdownText>
           {question.explanation ? <MarkdownText>{question.explanation}</MarkdownText> : null}
         </VStack>
       ) : (
         <HStack>
-          <Button label="Voir la réponse" size="sm" variant="secondary" onClick={onReveal} />
+          <Button label={t.reveal} size="sm" variant="secondary" onClick={onReveal} />
         </HStack>
       )}
     </VStack>
@@ -73,6 +75,7 @@ export function QuizBody({ content }: { content: Quiz }) {
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [current, setCurrent] = useState(0);
+  const t = useMessages().quiz;
   const { questions } = content;
   const view = (q: Question, i: number) => (
     <QuestionView
@@ -91,11 +94,11 @@ export function QuizBody({ content }: { content: Quiz }) {
   const score = questions.filter((q) => revealed[q.id] && picked[q.id] === q.answer).length;
   return (
     <VStack gap={3}>
-      <Text type="supporting" color="secondary">{`Question ${at + 1} sur ${questions.length}${questions.some((q) => q.choices) ? ` · ${score} juste${score > 1 ? 's' : ''}` : ''}`}</Text>
+      <Text type="supporting" color="secondary">{`${t.progress(at + 1, questions.length)}${questions.some((q) => q.choices) ? t.score(score) : ''}`}</Text>
       {view(questions[at]!, at)}
       <HStack gap={2} justify="between">
-        <Button label="Précédente" size="sm" variant="ghost" isDisabled={at === 0} onClick={() => setCurrent(at - 1)} />
-        <Button label="Suivante" size="sm" variant="secondary" isDisabled={at >= questions.length - 1} onClick={() => setCurrent(at + 1)} />
+        <Button label={t.previous} size="sm" variant="ghost" isDisabled={at === 0} onClick={() => setCurrent(at - 1)} />
+        <Button label={t.next} size="sm" variant="secondary" isDisabled={at >= questions.length - 1} onClick={() => setCurrent(at + 1)} />
       </HStack>
     </VStack>
   );

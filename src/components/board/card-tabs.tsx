@@ -5,6 +5,7 @@ import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { Tab, TabList } from '@astryxdesign/core/TabList';
 import { createContext, useContext } from 'react';
 import type { CardT } from '@/lib/board/schema';
+import { useMessages } from '@/lib/i18n/react';
 import { CardView } from './card-view';
 import { isError, isProblem } from './filter';
 import { activeCard } from './groups';
@@ -59,12 +60,13 @@ export function CardSlot({ card, hasAnchor = true }: { card: CardT; hasAnchor?: 
 /** The strip's marker for a tab out of sight that needs attention: the user would not see its problem otherwise. */
 function TabMarker({ card }: { card: CardT }) {
   const error = isError(card);
+  const t = useMessages().card;
   // A glyph inside the dot tells an error from a warning without relying on its color (WCAG 1.4.1).
   return (
     <StatusDot
       variant={error ? 'error' : 'warning'}
       icon={error ? '!' : '?'}
-      label={error ? 'Erreur dans cet onglet' : 'Avertissement dans cet onglet'}
+      label={error ? t.tabError : t.tabWarning}
     />
   );
 }

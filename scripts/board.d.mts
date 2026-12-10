@@ -55,6 +55,10 @@ export interface RunOptions {
   timeoutMs?: number;
   node?: string;
   cli?: string;
+  /** hooks, setup and claude-hook: the npx a hook calls when the CLI runs from npm's npx cache. */
+  npx?: string;
+  /** hook check and setup --check: replaces existsSync. */
+  exists?: (file: string) => boolean;
   /** setup: replaces the claude CLI runner and the Claude Desktop config path. */
   claude?: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string; missing: boolean }>;
   desktopFile?: string;
@@ -90,7 +94,9 @@ export function gitCards(snap: GitSnapshot): [
   CardInput & { tone: string; content: { type: 'status'; items: { label: string; status: string; detail?: string }[] } },
   CardInput & { content: { type: 'table'; columns: unknown[]; rows: Record<string, string>[] } },
 ];
-export function hookBlock(options: { board: string; top: string; node?: string; cli?: string }): string;
-export function installHooks(options: { dir: string; board: string; git?: Git; node?: string; cli?: string; allowWorktree?: boolean }): Promise<{ top: string; hooks: string; report: string[]; refused: string[] }>;
+type Env = Record<string, string | undefined>;
+export function hookBlock(options: { board: string; top: string; node?: string; cli?: string; env?: Env; npx?: string }): string;
+export function installHooks(options: { dir: string; board: string; git?: Git; node?: string; cli?: string; env?: Env; npx?: string; allowWorktree?: boolean }): Promise<{ top: string; hooks: string; report: string[]; refused: string[] }>;
+export function checkHooks(options: { dir: string; git?: Git; allowWorktree?: boolean; exists?: (file: string) => boolean }): Promise<{ hooks: string; report: string[]; broken: string[] }>;
 export function uninstallHooks(options: { dir: string; git?: Git; allowWorktree?: boolean }): Promise<{ hooks: string; report: string[] }>;
 export function run(argv: string[], overrides?: RunOptions): Promise<number>;

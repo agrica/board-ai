@@ -542,6 +542,7 @@ export async function deleteBoard(id: string, opts: DeleteOptions = {}): Promise
     } else if (existed) {
       try {
         const board = await load(id);
+        // saveVersion files it above the highest saved version, never over an existing row.
         if (board) saveVersion(board, 'delete');
       } catch {
         // A broken file has no version to keep; it is still deleted.

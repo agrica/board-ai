@@ -4,8 +4,9 @@ import dynamic from 'next/dynamic';
 import type { ReactNode } from 'react';
 import type { z } from 'zod';
 import { figureBounds, type FigureContent } from '@/lib/board/schema';
+import { useFormatters, useMessages } from '@/lib/i18n/react';
 import { projectLat } from './geo';
-import { formatNumber, HEIGHT, markColor } from './status';
+import { HEIGHT, markColor } from './status';
 
 /** The country outlines weigh about 140 KB: only a figure with view.geo fetches them. */
 const GeoLayer = dynamic(() => import('./figure-geo').then((m) => m.GeoLayer), { loading: () => null });
@@ -42,6 +43,9 @@ function ticks(min: number, max: number): number[] {
 }
 
 export function FigureView({ content, size, label }: { content: Figure; size: keyof typeof HEIGHT; label: string }) {
+  const t = useMessages().card;
+  const f = useFormatters();
+  const formatNumber = (v: number) => f.number.format(v);
   const { grid, axes, geo } = content.view;
   const { xMin, xMax, yMin, yMax } = figureBounds(content.view);
   // On a map, y is a latitude drawn through the projection, and the drawing keeps the map's proportions.
@@ -191,8 +195,8 @@ export function FigureView({ content, size, label }: { content: Figure; size: ke
   const summary =
     content.description ??
     (geo
-      ? `Carte, longitudes de ${formatNumber(xMin)} à ${formatNumber(xMax)}, latitudes de ${formatNumber(yMin)} à ${formatNumber(yMax)}${regions.length ? `, ${regions.length} pays colorés${named.length ? ` (${named.join(', ')})` : ''}` : ''}`
-      : `Figure de ${content.shapes.length} élément${content.shapes.length > 1 ? 's' : ''}, x de ${formatNumber(xMin)} à ${formatNumber(xMax)}, y de ${formatNumber(yMin)} à ${formatNumber(yMax)}`);
+      ? t.figureMap(formatNumber(xMin), formatNumber(xMax), formatNumber(yMin), formatNumber(yMax), regions.length, named.join(', '))
+      : t.figure(content.shapes.length, formatNumber(xMin), formatNumber(xMax), formatNumber(yMin), formatNumber(yMax)));
   const plot = { x: X(xMin), y: Y(yMax), width: X(xMax) - X(xMin), height: Y(yMin) - Y(yMax) };
   return (
     <svg

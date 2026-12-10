@@ -6,6 +6,7 @@ import { useState } from 'react';
 import type { z } from 'zod';
 import { isSingleSeries } from '@/lib/board/chart-shapes';
 import type { ChartContent } from '@/lib/board/schema';
+import { useMessages } from '@/lib/i18n/react';
 import { SERIES_COLORS } from './status';
 
 /**
@@ -41,8 +42,9 @@ export function useSeriesVisibility(series: Chart['series']) {
 export const hasSeriesToggles = (content: Pick<Chart, 'kind' | 'series'>, isWall: boolean) => !isWall && !isSingleSeries(content.kind) && content.series.length > 1;
 
 export function SeriesToggles({ series, hidden, onToggle }: { series: Chart['series']; hidden: ReadonlySet<string>; onToggle: (key: string) => void }) {
+  const t = useMessages().chart;
   return (
-    <HStack gap={1} wrap="wrap" role="group" aria-label="Séries affichées">
+    <HStack gap={1} wrap="wrap" role="group" aria-label={t.seriesShown}>
       {series.map((s, i) => (
         <ToggleButton key={s.key} size="sm" label={s.label ?? s.key} icon={<Swatch color={seriesColor(i)} />} isPressed={!hidden.has(s.key)} onPressedChange={() => onToggle(s.key)}>
           {s.label ?? s.key}

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as cli from '../../../scripts/board.mjs';
+import { RELEASE_URL } from '../../../scripts/lib/invocation.mjs';
 import { freshStore } from '@/test/fresh-store';
 
 const exec = promisify(execFile);
@@ -348,6 +349,46 @@ describe('git hooks (real git)', () => {
     const block = cli.hookBlock({ board: 'a\nrm -rf x', top: '/r', node: '/n', cli: '/c' });
     // The command line keeps the name inside single quotes, where a line break is inert.
     expect(block.split('\n')[1]).toBe('# Refreshes the "a rm -rf x" board after git changes. Remove with: board hook uninstall --dir \'/r\'');
+  });
+
+  it('calls npx with the release URL when the CLI runs from the npx cache', () => {
+    const npxCli = '/home/me/.npm/_npx/0a1b/node_modules/board-ai/board.mjs';
+    const line = cli.hookBlock({ board: 'repo', top: '/r', node: '/n', cli: npxCli, env: {}, npx: '/opt/node/bin/npx' }).split('\n')[2];
+    expect(line).toBe(`'/opt/node/bin/npx' '--yes' '${RELEASE_URL}' git-refresh --board 'repo' --dir '/r' >/dev/null 2>&1 || true`);
+    // A repo checkout or an unpacked release keeps its absolute paths.
+    expect(cli.hookBlock({ board: 'repo', top: '/r', node: '/n', cli: '/c', env: {} }).split('\n')[2]).toBe("'/n' '/c' git-refresh --board 'repo' --dir '/r' >/dev/null 2>&1 || true");
+    expect(cli.hookBlock({ board: 'repo', top: '/r', node: '/n', cli: '/c', env: { BOARD_VIA_NPX: '1' }, npx: 'npx' }).split('\n')[2]).toContain(`'npx' '--yes' '${RELEASE_URL}' git-refresh`);
+  });
+
+  it('checks that the hooks can still start the CLI', async () => {
+    expect(await board(['hook', 'check', '--dir', repo], opts())).toBe(0);
+    expect(out).toBe('No board-ai hook found.\n');
+
+    const copy = path.join(repo, 'old-board.mjs');
+    await writeFile(copy, '');
+    expect(await board(['hook', 'install', '--dir', repo], { ...opts(), cli: copy })).toBe(0);
+    out = '';
+    expect(await board(['hook', 'check', '--dir', repo], opts())).toBe(0);
+    expect(out).toBe('post-commit: ok\npost-merge: ok\npost-checkout: ok\n');
+    await rm(copy);
+    out = '';
+    expect(await board(['hook', 'check', '--dir', repo], opts())).toBe(1);
+    expect(err).toContain('post-commit: runs ');
+    expect(err).toContain('old-board.mjs, which no longer exists (run: board hook install)');
+
+    // Through npx nothing of ours needs to exist on disk.
+    err = '';
+    const npxCli = path.join(repo, '_npx', 'abc', 'board.mjs');
+    expect(await board(['hook', 'install', '--dir', repo], { ...opts(), cli: npxCli, npx: 'npx' })).toBe(0);
+    expect(await readFile(hook('post-commit'), 'utf8')).toContain(`'npx' '--yes' '${RELEASE_URL}' git-refresh`);
+    out = '';
+    expect(await board(['hook', 'check', '--dir', repo], opts())).toBe(0);
+    expect(out).toContain('post-commit: ok');
+    expect(err).toBe('');
+
+    await writeFile(hook('post-merge'), `#!/bin/sh\n${cli.MARK_START}\n${cli.MARK_END}\n`);
+    expect(await board(['hook', 'check', '--dir', repo], opts())).toBe(1);
+    expect(err).toContain('post-merge: the board-ai block has no git-refresh command');
   });
 
   it('needs --allow-worktree-hooks for a core.hooksPath inside the work tree', async () => {

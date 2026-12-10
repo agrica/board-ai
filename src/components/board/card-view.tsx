@@ -19,6 +19,7 @@ import dynamic from 'next/dynamic';
 import { memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { sameCardContent } from '@/lib/board/equal';
 import type { CardContentT, CardT, StatusT } from '@/lib/board/schema';
+import { useFormatters, useMessages } from '@/lib/i18n/react';
 import { type Ack, AckControl, findAck } from './ack';
 import { chartSummary, DOWNSAMPLE_THRESHOLD } from './chart-data';
 import { hasSeriesToggles, SeriesToggles, useSeriesVisibility } from './chart-series';
@@ -30,19 +31,7 @@ import { MarkdownText } from './markdown-text';
 import { PromptBody } from './prompt';
 import { QuizBody } from './quiz';
 import { ShowAll, useShowAll } from './show-all';
-import {
-  formatDuration,
-  formatNumber,
-  formatPercent,
-  HEIGHT,
-  isIsoDate,
-  SCROLL_HEIGHT,
-  SERIES_COLORS,
-  STATUS_DOT,
-  STATUS_LABEL,
-  TONE_DOT,
-  TONE_LABEL,
-} from './status';
+import { formatDuration, HEIGHT, isIsoDate, SCROLL_HEIGHT, SERIES_COLORS, STATUS_DOT, TONE_DOT } from './status';
 import { TimelineAxis } from './timeline-axis';
 import { TreeBody } from './tree';
 
@@ -61,10 +50,11 @@ type Size = keyof typeof HEIGHT;
 type Of<T extends CardContentT['type']> = Extract<CardContentT, { type: T }>;
 
 function StatusLabel({ status, isPulsing }: { status: StatusT; isPulsing?: boolean }) {
+  const label = useMessages().card.status[status];
   return (
     <HStack gap={1.5} align="center">
-      <StatusDot variant={STATUS_DOT[status]} label={STATUS_LABEL[status]} isPulsing={isPulsing} />
-      <Text type="supporting">{STATUS_LABEL[status]}</Text>
+      <StatusDot variant={STATUS_DOT[status]} label={label} isPulsing={isPulsing} />
+      <Text type="supporting">{label}</Text>
     </HStack>
   );
 }
@@ -153,6 +143,7 @@ const SPARKLINE_HEIGHT = 44;
 
 function KpiBody({ content }: { content: Of<'kpi'> }) {
   const { value, unit, caption, delta, status, sparkline } = content;
+  const f = useFormatters();
   const sentiment = delta?.sentiment ?? (delta?.direction === 'up' ? 'positive' : delta?.direction === 'down' ? 'negative' : 'neutral');
   const arrow = delta?.direction === 'up' ? '▲' : delta?.direction === 'down' ? '▼' : '●';
   const trendColor =
@@ -161,7 +152,7 @@ function KpiBody({ content }: { content: Of<'kpi'> }) {
     <VStack gap={2}>
       <HStack gap={1.5} align="end" wrap="wrap">
         <Text type="display-2" weight="semibold" hasTabularNumbers>
-          {typeof value === 'number' ? formatNumber(value) : value}
+          {typeof value === 'number' ? f.number.format(value) : value}
         </Text>
         {unit ? <Text type="large" color="secondary">{unit}</Text> : null}
       </HStack>
@@ -185,6 +176,7 @@ function KpiBody({ content }: { content: Of<'kpi'> }) {
 
 function TableBody({ content, size, label }: { content: Of<'table'>; size: Size; label: string }) {
   type Row = Record<string, string | number | boolean | null> & { __row: number };
+  const f = useFormatters();
   // A table is often a ranking or sorted by severity: its first rows matter most, unlike a log's.
   const { shown, offset, hidden, showAll } = useShowAll(content.rows, { from: 'start' });
   const rows: Row[] = shown.map((row, index) => ({ ...row, __row: offset + index }));
@@ -197,9 +189,9 @@ function TableBody({ content, size, label }: { content: Of<'table'>; size: Size;
       if (v === null || v === undefined || v === '') return <Text color="secondary">—</Text>;
       switch (col.format) {
         case 'number':
-          return <Text hasTabularNumbers>{typeof v === 'number' ? formatNumber(v) : String(v)}</Text>;
+          return <Text hasTabularNumbers>{typeof v === 'number' ? f.number.format(v) : String(v)}</Text>;
         case 'percent':
-          return <Text hasTabularNumbers>{typeof v === 'number' ? formatPercent(v) : String(v)}</Text>;
+          return <Text hasTabularNumbers>{typeof v === 'number' ? f.percent.format(v) : String(v)}</Text>;
         case 'date':
           return <When value={String(v)} />;
         case 'status':
@@ -333,11 +325,13 @@ function ChartBody({ content, size, isWall }: { content: Of<'chart'>; size: Size
   // The toggles need no recharts: drawn here at once, the deferred placeholder only stands for the plot, whose
   // height it knows, so nothing below moves when the chart loads.
   const { hidden, toggle } = useSeriesVisibility(content.series);
+  const t = useMessages().chart;
+  const f = useFormatters();
   const isThinned = (content.kind === 'line' || content.kind === 'area') && content.data.length > DOWNSAMPLE_THRESHOLD;
   return (
     <VStack gap={0}>
       {/* The drawing says little to a screen reader: its figures are spelled out, from the full data. */}
-      <VisuallyHidden>{chartSummary(content)}</VisuallyHidden>
+      <VisuallyHidden>{chartSummary(content, t, f)}</VisuallyHidden>
       <VStack gap={2}>
       {hasSeriesToggles(content, isWall) ? <SeriesToggles series={content.series} hidden={hidden} onToggle={toggle} /> : null}
       <Deferred height={HEIGHT[size]}>
@@ -346,8 +340,8 @@ function ChartBody({ content, size, isWall }: { content: Of<'chart'>; size: Size
       {isThinned ? (
         <Text type="supporting" color="secondary">
           {isWall
-            ? `Affichage simplifié : ${formatNumber(content.data.length)} points résumés.`
-            : `Affichage simplifié de ${formatNumber(content.data.length)} points : choisissez une plage sous le graphique pour voir le détail.`}
+            ? t.thinnedWall(f.number.format(content.data.length))
+            : t.thinned(f.number.format(content.data.length))}
         </Text>
       ) : null}
       </VStack>
@@ -535,11 +529,12 @@ function CardViewImpl({ card, board, acks, onAck, isWall = false, hasAnchor = tr
   const isJustUpdated = useJustUpdated(card);
   const anchor = cardAnchor(card.id);
   const isTarget = useIsTarget(anchor);
+  const t = useMessages().card;
   // Stale data is at least a warning, but an error the card already reports stays an error.
   const declared = card.tone && card.tone !== 'neutral' ? card.tone : null;
   const tone = staleFor !== null && declared !== 'error' ? 'warning' : declared;
-  const stale = staleFor === null ? null : `Périmé depuis ${formatDuration(staleFor)}`;
-  const footer = [stale ?? (tone ? TONE_LABEL[tone] : null), card.source, card.owner ? `Responsable : ${card.owner}` : null].filter(Boolean).join(' · ');
+  const stale = staleFor === null ? null : t.staleFor(formatDuration(staleFor, t.duration));
+  const footer = [stale ?? (tone ? t.tone[tone] : null), card.source, card.owner ? t.owner(card.owner) : null].filter(Boolean).join(' · ');
   const ctx: BodyContext = { board, acks, onAck, isWall };
   return (
     <Card
@@ -556,7 +551,7 @@ function CardViewImpl({ card, board, acks, onAck, isWall = false, hasAnchor = tr
           <HStack gap={2} align="start" justify="between">
             <VStack gap={0.5}>
               <HStack gap={2} align="center">
-                {tone ? <StatusDot variant={TONE_DOT[tone]} label={TONE_LABEL[tone]} tooltip={TONE_LABEL[tone]} /> : null}
+                {tone ? <StatusDot variant={TONE_DOT[tone]} label={t.tone[tone]} tooltip={t.tone[tone]} /> : null}
                 <Heading level={3} maxLines={2}>
                   {card.title}
                 </Heading>
@@ -565,7 +560,7 @@ function CardViewImpl({ card, board, acks, onAck, isWall = false, hasAnchor = tr
             </VStack>
             {card.detail ? (
               <Link href={detailHref(card.detail, board)} type="supporting" maxLines={1}>
-                Détails →
+                {t.details}
               </Link>
             ) : null}
           </HStack>
@@ -580,7 +575,7 @@ function CardViewImpl({ card, board, acks, onAck, isWall = false, hasAnchor = tr
           ) : null}
           <HStack gap={1.5} align="center">
             {/* The dot pulses only where motion is allowed: StatusDot honors prefers-reduced-motion itself. */}
-            {isJustUpdated ? <StatusDot variant="accent" label="Mis à jour" tooltip="Mis à jour" isPulsing /> : null}
+            {isJustUpdated ? <StatusDot variant="accent" label={t.updated} tooltip={t.updated} isPulsing /> : null}
             <Timestamp value={card.updatedAt} format="relative_short" isLive />
           </HStack>
         </HStack>

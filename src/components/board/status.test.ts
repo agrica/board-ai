@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { messagesFor } from '@/lib/i18n/messages';
 import { formatCompact, formatDuration, formatNumber, formatPercent, isIsoDate, markColor, SERIES_COLORS, STATUS_DOT } from './status';
 
 const NNBSP = '\u{202f}';
@@ -25,7 +26,8 @@ describe('status helpers', () => {
   });
 
   it('formats a coarse duration', () => {
-    expect([-5, 42, 60, 3599, 3600, 86_399, 86_400 * 3].map(formatDuration)).toEqual(['0 s', '42 s', '1 min', '59 min', '1 h', '23 h', '3 j']);
+    expect([-5, 42, 60, 3599, 3600, 86_399, 86_400 * 3].map((s) => formatDuration(s))).toEqual(['0 s', '42 s', '1 min', '59 min', '1 h', '23 h', '3 j']);
+    expect(formatDuration(86_400 * 3, messagesFor('en').card.duration)).toBe('3 d');
   });
 
   it('maps a mark color to the palette or a status token', () => {

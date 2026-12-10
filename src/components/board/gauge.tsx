@@ -6,7 +6,8 @@ import { Text } from '@astryxdesign/core/Text';
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
 import type { z } from 'zod';
 import type { GaugeContent, StatusT } from '@/lib/board/schema';
-import { formatNumber, SERIES_COLORS, STATUS_COLOR, STATUS_DOT, STATUS_LABEL } from './status';
+import { useFormatters, useMessages } from '@/lib/i18n/react';
+import { SERIES_COLORS, STATUS_COLOR, STATUS_DOT } from './status';
 
 type Gauge = z.infer<typeof GaugeContent>;
 type Item = Gauge['items'][number];
@@ -21,6 +22,9 @@ export function gaugeStatus(item: Item): StatusT | undefined {
 }
 
 function GaugeItem({ item }: { item: Item }) {
+  const t = useMessages().card;
+  const f = useFormatters();
+  const formatNumber = (v: number) => f.number.format(v);
   const min = item.min ?? 0;
   const max = item.max ?? 100;
   // An out-of-range value still prints as is; only the arc is clamped so it never wraps past either end.
@@ -37,7 +41,7 @@ function GaugeItem({ item }: { item: Item }) {
           margin={{ top: 0, right: 0, bottom: 0, left: 0 }}
           // Off: the layer makes each gauge an empty Tab stop, with no tooltip to reach and the value already shown as text.
           accessibilityLayer={false}
-          role="img" aria-label={`${item.label} : ${value} sur une échelle de ${formatNumber(min)} à ${formatNumber(max)}`}>
+          role="img" aria-label={t.gaugeLabel(item.label, value, formatNumber(min), formatNumber(max))}>
           <Pie
             data={data}
             dataKey="v"
@@ -60,8 +64,8 @@ function GaugeItem({ item }: { item: Item }) {
       <Text type="supporting" justify="center">{item.label}</Text>
       {status ? (
         <HStack gap={1.5} align="center">
-          <StatusDot variant={STATUS_DOT[status]} label={STATUS_LABEL[status]} />
-          <Text type="supporting">{STATUS_LABEL[status]}</Text>
+          <StatusDot variant={STATUS_DOT[status]} label={t.status[status]} />
+          <Text type="supporting">{t.status[status]}</Text>
         </HStack>
       ) : null}
       {item.caption ? <Text type="supporting" color="secondary" justify="center">{item.caption}</Text> : null}

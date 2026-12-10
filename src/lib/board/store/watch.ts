@@ -4,6 +4,7 @@ import { cardsEqual } from '../equal';
 import { Id, type BoardT } from '../schema';
 import { currentWorkspace, inWorkspace } from '../workspace';
 import {
+  aboveHistory,
   ANY_CHANNEL,
   currentState,
   dataDir,
@@ -15,6 +16,7 @@ import {
   now,
   parseBoard,
   readRaw,
+  savedVersionIfAny,
   saveVersion,
   serialized,
   state,
@@ -44,7 +46,14 @@ export async function load(id: string): Promise<BoardT | null> {
   if (state.cache.has(id)) return state.cache.get(id) ?? null;
   watchSoon();
   const raw = await readRaw(id);
-  const board = raw === null ? null : parseBoard(id, raw);
+  // A file can hold a version history already names with other content: a hand edit is numbered
+  // in memory only (see reload), so after a restart the file still carries the number it had before
+  // the edit, which is now a saved row. Raising it above the highest saved version keeps an
+  // expectedVersion read before the edit failing and history keys unique. In memory only, like
+  // reload: rewriting the file from a read would race writes and wake the watcher; the raise is
+  // recomputed from history on every load, and the next write persists it.
+  const parsed = raw === null ? null : parseBoard(id, raw);
+  const board = parsed && aboveHistory(parsed, savedVersionIfAny(id));
   // Reads run outside the board lock: a write may have cached a newer version while this file
   // read was pending, and putting the older content back would make the next write build on it.
   if (!state.cache.has(id)) state.cache.set(id, board);
@@ -93,7 +102,9 @@ function reload(id: string) {
     if (raw !== null && raw === state.written.get(id)) return;
     if (raw === null && !state.cache.get(id)) return;
     try {
-      const board = raw === null ? null : parseBoard(id, raw);
+      const parsed = raw === null ? null : parseBoard(id, raw);
+      // A file put back by hand (after a delete, or with an older version) is numbered above history, as in load().
+      const board = parsed && aboveHistory(parsed, savedVersionIfAny(id));
       const replaced = state.cache.get(id) ?? null;
       // The UI memoizes cards on updatedAt; a hand edit rarely touches it, so mark changed cards
       // (in memory only: rewriting the file would trigger the watcher again).
@@ -108,8 +119,7 @@ function reload(id: string) {
         // version (in memory, like updatedAt) makes an expectedVersion read before it fail.
         // History is keyed on (board, version), as in mutate(): a cached version at or below the
         // highest saved one (a file put back from an older copy) is saved above it, never over a real row.
-        const saved = lastSavedVersion(id);
-        const kept = replaced.version <= saved ? { ...replaced, version: saved + 1 } : replaced;
+        const kept = aboveHistory(replaced, lastSavedVersion(id));
         saveVersion(kept, raw === null ? 'delete' : 'write');
         if (board) {
           board.version = Math.max(board.version, kept.version) + 1;

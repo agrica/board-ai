@@ -1,7 +1,8 @@
 import type { z } from 'zod';
 import { isSingleSeries } from '@/lib/board/chart-shapes';
 import type { ChartContent } from '@/lib/board/schema';
-import { formatNumber } from './status';
+import { type Formatters, formatters } from '@/lib/i18n/format';
+import { type Messages, messagesFor } from '@/lib/i18n/messages';
 
 type Chart = z.infer<typeof ChartContent>;
 type Row = Chart['data'][number];
@@ -120,49 +121,37 @@ export function overviewIndices(data: readonly Row[], overview: readonly Row[], 
   return { startIndex, endIndex };
 }
 
-const KIND_LABEL: Record<Chart['kind'], string> = {
-  line: 'courbes',
-  area: 'aires',
-  bar: 'barres',
-  composed: 'barres et courbes',
-  scatter: 'nuage de points',
-  radar: 'radar',
-  radialBar: 'barres radiales',
-  pie: 'secteurs',
-  funnel: 'entonnoir',
-  treemap: 'carte proportionnelle',
-  sunburst: 'anneaux hiérarchiques',
-  sankey: 'flux',
-};
 const ITEMS = 12;
 
 /**
  * What a sighted reader gets from the chart, as text for screen readers: per series its minimum, maximum and
- * last value (for a pie, each slice). Computed on the full data, not the thinned one.
+ * last value (for a pie, each slice). Computed on the full data, not the thinned one. Worded with the page
+ * language's messages and formatters (French by default).
  */
-export function chartSummary(content: Chart): string {
+export function chartSummary(content: Chart, t: Messages['chart'] = messagesFor('fr').chart, f: Formatters = formatters('fr')): string {
   const { kind, x, series, data, unit } = content;
-  const fmt = (v: number) => `${formatNumber(v)}${unit ? ` ${unit}` : ''}`;
-  if (data.length === 0) return `Graphique en ${KIND_LABEL[kind]} sans données.`;
+  const fmt = (v: number) => `${f.number.format(v)}${unit ? ` ${unit}` : ''}`;
+  const kindLabel = t.kinds[kind];
+  if (data.length === 0) return t.noData(kindLabel);
   const more = data.length > ITEMS ? '…' : '';
   const shown = (v: Row[string] | undefined) => (num(v) === null ? '—' : fmt(num(v)!));
   if (kind === 'sankey') {
     const key = series[0]!.key;
     const flows = data.slice(0, ITEMS).map((row) => `${String(row[x] ?? '?')} → ${String(row[content.targetKey ?? ''] ?? '?')} ${shown(row[key])}`);
-    return `Graphique de flux, ${data.length} flux : ${flows.join(', ')}${more}.`;
+    return t.flows(data.length, flows.join(', '), more);
   }
   if (isSingleSeries(kind)) {
     const key = series[0]!.key;
     const items = data.slice(0, ITEMS).map((row) => `${String(row[x] ?? '?')} ${shown(row[key])}`);
-    return `Graphique en ${KIND_LABEL[kind]}, ${data.length} éléments : ${items.join(', ')}${more}.`;
+    return t.items(kindLabel, data.length, items.join(', '), more);
   }
   const parts = series.map((s) => {
     const ys = data.map((row) => num(row[s.key])).filter((v): v is number => v !== null);
     const name = s.label ?? s.key;
-    if (ys.length === 0) return `${name} : aucune valeur`;
-    return `${name} : min ${fmt(Math.min(...ys))}, max ${fmt(Math.max(...ys))}, dernière valeur ${fmt(ys.at(-1)!)}`;
+    if (ys.length === 0) return t.noValue(name);
+    return t.seriesStats(name, fmt(Math.min(...ys)), fmt(Math.max(...ys)), fmt(ys.at(-1)!));
   });
   const first = data[0]![x];
   const last = data.at(-1)![x];
-  return `Graphique en ${KIND_LABEL[kind]}, ${data.length} points de ${String(first ?? '?')} à ${String(last ?? '?')}. ${parts.join(' ; ')}.`;
+  return t.points(kindLabel, data.length, String(first ?? '?'), String(last ?? '?'), parts.join(t.seriesSeparator));
 }

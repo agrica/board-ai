@@ -3,7 +3,7 @@ import { issues } from '@/lib/zod-issues';
 import { diffBoards, type BoardPatch } from '../diff';
 import type { HistoryEntry } from '../history';
 import { Board, type BoardT } from '../schema';
-import { BoardError, checkId, emit, forgetStaleAcks, lastSavedVersion, now, saveVersion, serialized, state, VersionConflictError, writeBoardFile } from './io';
+import { aboveHistory, BoardError, checkId, emit, forgetStaleAcks, lastSavedVersion, now, saveVersion, serialized, state, VersionConflictError, writeBoardFile } from './io';
 import { ensureDir, load } from './watch';
 
 /** The single write path: every public write builds a Change and hands it to mutate(). */
@@ -130,7 +130,7 @@ export async function mutate(id: string, change: Change, opts: WriteOptions = {}
     // History is keyed on (board, version): counting from the highest saved version keeps a board
     // created again after a delete, or a file replaced by an older copy, from overwriting saved rows.
     const saved = lastSavedVersion(id);
-    if (current && current.version <= saved) current = { ...current, version: saved + 1 };
+    if (current) current = aboveHistory(current, saved);
     const base = Math.max(current?.version ?? 0, saved);
     next.version = base + 1;
     next.updatedAt = now();

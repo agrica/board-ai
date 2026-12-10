@@ -9,6 +9,12 @@ vi.mock('recharts', async (importOriginal) => ({
   ResponsiveContainer: (await import('@/test/sized-recharts')).SizedContainer,
 }));
 
+// Resolve the async mock once up front: two lazy bodies (gauge, chart) importing it at the same moment can otherwise
+// read the mock while its factory is still running, and see no exports at all.
+beforeAll(async () => {
+  await import('recharts');
+});
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -91,7 +97,8 @@ describe('new card types', () => {
         }}
       />,
     );
-    expect(await screen.findByText('92 %')).toBeTruthy();
+    // The gauge loads with recharts (a dynamic import): give it time on a loaded machine.
+    expect(await screen.findByText('92 %', {}, { timeout: 5000 })).toBeTruthy();
     expect(screen.getByText('Erreur')).toBeTruthy();
     expect(screen.getByText('pic')).toBeTruthy();
     // An out-of-range value is printed as is; the arc is clamped to the full scale.

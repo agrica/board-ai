@@ -1,4 +1,6 @@
-import type { CardT } from '@/lib/board/schema';
+import * as z from 'zod';
+import { arrayFields } from '@/lib/board/card-patch';
+import { CARD_TYPES, CardContent, type CardT } from '@/lib/board/schema';
 
 /**
  * Filtering reads card content structurally rather than per type: content types keep being added
@@ -39,6 +41,47 @@ function elementIsProblem(element: unknown, level: Level): boolean {
   return level(element.status) || level(element.tone) || level(element.level) || crossesThreshold(element, level);
 }
 
+/** Element fields elementIsProblem reads. */
+const STATUS_KEYS = new Set(['status', 'tone', 'level', 'thresholds']);
+
+/**
+ * Arrays whose elements carry a status that does not report a state: chart annotations (the status only
+ * colors a reference line) and kanban columns (read by columnHasProblem: a flagged column only counts
+ * when an item sits in it). Keyed "type.field".
+ */
+export const NOT_PROBLEM_ARRAYS: ReadonlySet<string> = new Set(['chart.annotations', 'kanban.columns']);
+
+const unwrapSchema = (schema: z.ZodType): z.ZodType => {
+  let current = schema;
+  for (let inner = (current.def as { innerType?: z.ZodType }).innerType; inner; inner = (current.def as { innerType?: z.ZodType }).innerType) current = inner;
+  return current;
+};
+
+/** Field names an array's elements may hold, unions included (an element schema with no shape, like a record, has none). */
+function elementKeys(schema: z.ZodType): string[] {
+  const element = unwrapSchema(schema);
+  if (element instanceof z.ZodObject) return Object.keys(element.shape);
+  if (element instanceof z.ZodUnion) return (element.options as z.ZodType[]).flatMap(elementKeys);
+  return [];
+}
+
+/**
+ * For each card type, the top-level content arrays whose elements can carry a status, read from the schema
+ * so a new card type (or a new status field) is covered without touching this file. Tree nodes are a flat
+ * list linked by parent ids, so scanning the array reaches every nested node.
+ */
+export const PROBLEM_ARRAYS: ReadonlyMap<string, readonly string[]> = new Map(
+  CARD_TYPES.map((type) => {
+    const shape = CardContent.options.find((o) => o.shape.type.value === type)!.shape as Record<string, z.ZodType>;
+    const fields = arrayFields(type).filter((field) => {
+      if (NOT_PROBLEM_ARRAYS.has(`${type}.${field}`)) return false;
+      const array = unwrapSchema(shape[field]!);
+      return array instanceof z.ZodArray && elementKeys(array.element as z.ZodType).some((key) => STATUS_KEYS.has(key));
+    });
+    return [type, fields];
+  }),
+);
+
 function tableHasProblem(content: Bag, level: Level): boolean {
   if (!Array.isArray(content.columns) || !Array.isArray(content.rows)) return false;
   const keys = content.columns.filter((col) => isBag(col) && col.format === 'status' && typeof col.key === 'string').map((col) => (col as Bag).key as string);
@@ -58,7 +101,9 @@ function cardHas(card: CardT, level: Level): boolean {
   const content: unknown = card.content;
   if (!isBag(content)) return false;
   if (elementIsProblem(content, level) || tableHasProblem(content, level) || columnHasProblem(content, level)) return true;
-  return ['items', 'events', 'lines'].some((field) => {
+  // A type the schema does not know (an old board file): every top-level array is read.
+  const fields = PROBLEM_ARRAYS.get(String(content.type)) ?? Object.keys(content).filter((key) => Array.isArray(content[key]));
+  return fields.some((field) => {
     const list = content[field];
     return Array.isArray(list) && list.some((element) => elementIsProblem(element, level));
   });

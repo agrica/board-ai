@@ -4,6 +4,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { HStack } from '@astryxdesign/core/Layout';
 import { Text } from '@astryxdesign/core/Text';
 import { useState } from 'react';
+import { useMessages } from '@/lib/i18n/react';
 
 /** Rows (table) or lines (log) drawn at first: enough for a card, and a 2000-row patch stays cheap to render. */
 export const SHOWN_ROWS = 200;
@@ -22,13 +23,13 @@ export function useShowAll<T>(items: readonly T[], { limit = SHOWN_ROWS, from = 
 
 /** `isOlder`: the hidden items are the oldest ones (a log); otherwise the wording names no order (a table). */
 export function ShowAll({ hidden, onShowAll, isOlder = false }: { hidden: number; onShowAll: () => void; isOlder?: boolean }) {
+  const t = useMessages().card;
   if (hidden <= 0) return null;
-  const s = hidden > 1 ? 's' : '';
-  const text = isOlder ? `${hidden} ligne${s} plus ancienne${s} masquée${s}` : `${hidden} ligne${s} de plus masquée${s}`;
+  const text = isOlder ? t.hiddenOlder(hidden) : t.hiddenMore(hidden);
   return (
     <HStack gap={2} align="center" wrap="wrap">
       <Text type="supporting" color="secondary">{text}</Text>
-      <Button size="sm" variant="ghost" label="Tout afficher" onClick={onShowAll} />
+      <Button size="sm" variant="ghost" label={t.showAll} onClick={onShowAll} />
     </HStack>
   );
 }

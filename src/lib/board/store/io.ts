@@ -7,7 +7,7 @@ import { issues } from '@/lib/zod-issues';
 import type { BoardPatch } from '../diff';
 import { staleAcks } from '../acks';
 import { listFeedback, removeFeedback } from '../feedback';
-import { latestVersion, recordVersion, type HistoryEntry } from '../history';
+import { historyExists, latestVersion, recordVersion, type HistoryEntry } from '../history';
 import { Board, Id, type BoardT } from '../schema';
 import { currentWorkspace } from '../workspace';
 
@@ -188,10 +188,38 @@ export function serialized<T>(id: string, task: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** History is a safety net: failing to record a version must not block the write itself. */
+/**
+ * The one rule of history keys: history is keyed on (board, version) and a saved row is replaced
+ * by a later save of the same key, so a version written to history (or handed out as a board's
+ * current version) must be above the highest saved one. A board at or below it (a file put back
+ * from an older copy, a hand edit numbered in memory only and then reread after a restart, a board
+ * created again after a delete) is renumbered just above it. Returns the board itself when it is
+ * already above. `saved` defaults to the history's highest version (0 when history is unavailable).
+ */
+export function aboveHistory<T extends BoardT>(board: T, saved = lastSavedVersion(board.id)): T {
+  return board.version <= saved ? { ...board, version: saved + 1 } : board;
+}
+
+/**
+ * Like lastSavedVersion, for read paths: a missing history file means nothing was saved, and a
+ * plain read must not create it.
+ */
+export function savedVersionIfAny(id: string): number {
+  try {
+    return historyExists() ? lastSavedVersion(id) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * History is a safety net: failing to record a version must not block the write itself.
+ * The version saved is raised above the highest saved one (aboveHistory), so a save never replaces
+ * a real row; callers that number the next version from it should raise it themselves first.
+ */
 export function saveVersion(board: BoardT, reason: HistoryEntry['reason'], author?: string) {
   try {
-    recordVersion(board, reason, author);
+    recordVersion(aboveHistory(board), reason, author);
   } catch (error) {
     console.error(`[board] could not save history of ${board.id}:`, (error as Error).message);
   }

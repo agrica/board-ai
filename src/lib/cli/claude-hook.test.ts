@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RELEASE_URL } from '../../../scripts/lib/invocation.mjs';
 import { cardIds, hookSettings, parseHookInput, planCards } from '../../../scripts/lib/claude-hook.mjs';
 import { cliHarness } from './harness';
 
@@ -77,6 +78,13 @@ describe('claude-hook', () => {
     expect(settings.hooks.PostToolUse).toEqual([{ matcher: 'TodoWrite', hooks: [{ type: 'command', command, timeout: 5 }] }]);
     expect(settings.hooks.Stop[0].hooks[0].command).toBe(command);
     expect(hookSettings({ node: '/n', cli: '/c' }).hooks.SubagentStop[0]?.hooks[0]?.command).toBe('"/n" "/c" claude-hook --board session');
+  });
+
+  it('prints an npx command when the CLI runs from the npx cache, which npm may clear', async () => {
+    const cli = 'C:\\Users\\me\\AppData\\Local\\npm-cache\\_npx\\0a1b\\node_modules\\board-ai\\board.mjs';
+    expect(await h.run(['claude-hook', '--print-config'], { node: 'C:\\node\\node.exe', cli, npx: 'C:\\node\\npx' })).toBe(0);
+    const command = `"C:/node/npx" "--yes" "${RELEASE_URL}" claude-hook --board session`;
+    expect(JSON.parse(h.io.out).hooks.Stop[0].hooks[0].command).toBe(command);
   });
 });
 

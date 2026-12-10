@@ -16,6 +16,9 @@ import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { useState, type FormEvent } from 'react';
 import type { z } from 'zod';
 import { checkPromptAnswer, type PromptAnswerValuesT, type PromptContent } from '@/lib/board/schema';
+import { type Formatters, formatters } from '@/lib/i18n/format';
+import { type Messages, messagesFor } from '@/lib/i18n/messages';
+import { useFormatters, useMessages } from '@/lib/i18n/react';
 import { MarkdownText } from './markdown-text';
 import { ACTION_HEADERS } from './action-headers';
 
@@ -29,17 +32,11 @@ const RADIO_MAX = 5;
 
 export { ACTION_HEADERS };
 
-/** What the user is told when the server refuses an answer, by HTTP status. */
-const REFUSALS: Record<number, string> = {
-  400: 'La réponse ne correspond plus aux champs de la question : rechargez la carte.',
-  403: 'Le board a refusé la réponse : rechargez la page puis réessayez.',
-  404: 'Cette question n’existe plus.',
-  409: 'Cette question a déjà reçu une réponse.',
-  413: 'La réponse est trop longue.',
-};
+type PromptMessages = Messages['prompt'];
+const FR_PROMPT = messagesFor('fr').prompt;
 
-/** Sends the user's answer; resolves the stored answer or a French message for the user. */
-export async function postAnswer(board: string, card: string, values: PromptAnswerValuesT): Promise<{ ok: true; answer: Answer } | { ok: false; error: string }> {
+/** Sends the user's answer; resolves the stored answer or a message for the user in the page language (French by default). */
+export async function postAnswer(board: string, card: string, values: PromptAnswerValuesT, t: PromptMessages = FR_PROMPT): Promise<{ ok: true; answer: Answer } | { ok: false; error: string }> {
   let response: Response;
   try {
     response = await fetch(`/api/boards/${encodeURIComponent(board)}/cards/${encodeURIComponent(card)}/answer`, {
@@ -48,46 +45,48 @@ export async function postAnswer(board: string, card: string, values: PromptAnsw
       body: JSON.stringify({ values }),
     });
   } catch {
-    return { ok: false, error: 'Le serveur du board ne répond pas : réessayez dans un instant.' };
+    return { ok: false, error: t.unreachable };
   }
   if (!response.ok) {
     // The body speaks to the model, in English (validation details): the developer console gets it, the user a
-    // French sentence saying what to do.
+    // sentence in the page language saying what to do.
     const detail = await response.text().catch(() => '');
     if (detail) console.warn(`Prompt answer refused (${response.status}): ${detail.slice(0, 300)}`);
-    return { ok: false, error: REFUSALS[response.status] ?? `Le board a refusé la réponse (erreur ${response.status}) : réessayez ou rechargez la page.` };
+    return { ok: false, error: t.refusals[response.status] ?? t.refused(response.status) };
   }
   const stored = (await response.json().catch(() => null)) as { content?: { answer?: Answer } } | null;
   return { ok: true, answer: stored?.content?.answer ?? { values, at: new Date().toISOString() } };
 }
 
-/** An answer as the user would say it: "Oui", "a, b", the number in French format. */
-export function formatValue(field: Field | undefined, value: Value | undefined): string {
+/** An answer as the user would say it: "Oui", "a, b", the number in the page language's format (French by default). */
+export function formatValue(field: Field | undefined, value: Value | undefined, t: PromptMessages = FR_PROMPT, f: Formatters = formatters('fr')): string {
   if (value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) return '—';
-  if (typeof value === 'boolean') return value ? 'Oui' : 'Non';
+  if (typeof value === 'boolean') return value ? t.yes : t.no;
   if (Array.isArray(value)) return value.join(', ');
-  if (typeof value === 'number') return new Intl.NumberFormat('fr-FR').format(value);
+  if (typeof value === 'number') return f.number.format(value);
   return field ? value : String(value);
 }
 
 function AnswerView({ fields, answer }: { fields: Field[]; answer: Answer | undefined }) {
+  const t = useMessages().prompt;
+  const f = useFormatters();
   return (
     <VStack gap={2}>
       <HStack gap={2} align="center">
-        <Text weight="semibold">Réponse envoyée</Text>
+        <Text weight="semibold">{t.sent}</Text>
         {answer ? <Timestamp value={answer.at} format="relative_short" /> : null}
       </HStack>
       {answer ? (
         <MetadataList columns="single">
           {fields.map((field) => (
             <MetadataListItem key={field.id} label={field.label}>
-              <Text>{formatValue(field, answer.values[field.id])}</Text>
+              <Text>{formatValue(field, answer.values[field.id], t, f)}</Text>
             </MetadataListItem>
           ))}
         </MetadataList>
       ) : (
         <Text type="supporting" color="secondary">
-          La réponse a été donnée ailleurs.
+          {t.answeredElsewhere}
         </Text>
       )}
     </VStack>
@@ -108,6 +107,7 @@ export function collectValues(fields: readonly Field[], state: Record<string, Va
 }
 
 function FieldInput({ field, value, onChange, isDisabled }: { field: Field; value: Value | undefined; onChange: (v: Value | undefined) => void; isDisabled: boolean }) {
+  const t = useMessages().prompt;
   const required = field.required ?? false;
   switch (field.kind) {
     case 'checkbox':
@@ -152,7 +152,7 @@ function FieldInput({ field, value, onChange, isDisabled }: { field: Field; valu
           options={options}
           value={typeof value === 'string' ? value : undefined}
           onChange={(v) => onChange(v ?? undefined)}
-          placeholder="Choisir…"
+          placeholder={t.choose}
           isRequired={required}
           isDisabled={isDisabled}
         />
@@ -170,6 +170,7 @@ export function PromptBody({ content, card, board, isWall = false }: { content: 
   const [sent, setSent] = useState<Answer | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
   const [isSending, setIsSending] = useState(false);
+  const t = useMessages().prompt;
 
   if (content.state === 'answered' || sent) return (
     <VStack gap={3}>
@@ -179,28 +180,28 @@ export function PromptBody({ content, card, board, isWall = false }: { content: 
   );
 
   // The wall is a display: nobody fills a form on it, and without a board id there is nowhere to post.
-  const reason = isWall ? 'Répondez depuis la page du board, pas depuis le mur.' : board ? null : 'Ce formulaire ne peut pas être envoyé ici.';
+  const reason = isWall ? t.wall : board ? null : t.noBoard;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!board || isSending) return;
     const values = collectValues(content.fields, state);
-    // The shared check speaks to the model in English; the user gets the French names of the fields to fix.
+    // The shared check speaks to the model in English; the user gets the names of the fields to fix.
     const invalid = content.fields.filter((f) => checkPromptAnswer([f], f.id in values ? { [f.id]: values[f.id] } : {}).length > 0);
     if (invalid.length) {
-      setErrors([`Vérifiez ${invalid.length > 1 ? 'les champs' : 'le champ'} : ${invalid.map((f) => f.label).join(', ')}.`]);
+      setErrors([t.invalid(invalid.map((f) => f.label).join(', '), invalid.length)]);
       return;
     }
     setErrors([]);
     setIsSending(true);
-    const result = await postAnswer(board, card, values);
+    const result = await postAnswer(board, card, values, t);
     setIsSending(false);
     if (result.ok) setSent(result.answer);
     else setErrors([result.error]);
   };
 
   return (
-    <form onSubmit={submit} noValidate aria-label="Répondre à Claude">
+    <form onSubmit={submit} noValidate aria-label={t.form}>
       <VStack gap={3}>
         <MarkdownText>{content.question}</MarkdownText>
         <FormLayout>
@@ -214,9 +215,9 @@ export function PromptBody({ content, card, board, isWall = false }: { content: 
             />
           ))}
         </FormLayout>
-        {errors.length ? <Banner status="error" title="Réponse non envoyée" description={errors.join(' ')} collapsible={false} /> : null}
+        {errors.length ? <Banner status="error" title={t.notSent} description={errors.join(' ')} collapsible={false} /> : null}
         <HStack gap={2} align="center">
-          <Button type="submit" variant="primary" label={content.submitLabel ?? 'Envoyer'} isLoading={isSending} isDisabled={reason !== null} />
+          <Button type="submit" variant="primary" label={content.submitLabel ?? t.submit} isLoading={isSending} isDisabled={reason !== null} />
           {reason ? (
             <Text type="supporting" color="secondary">
               {reason}

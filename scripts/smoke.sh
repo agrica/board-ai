@@ -5,13 +5,21 @@
 # the standalone build, the CLI (templates, new) works from the release, the HTML export carries
 # its stylesheets and the npx launcher starts from the packaged package.json.
 # Usage: bash scripts/smoke.sh <release dir>   (e.g. release/board-ai-ci)
+# Listens on SMOKE_PORT, 3398 by default: never 3333 (the developer's own board) nor 3399 (e2e).
 set -euo pipefail
 
 dir="${1:?usage: smoke.sh <release dir>}"
-port="${SMOKE_PORT:-3333}"
+port="${SMOKE_PORT:-3398}"
 base="http://127.0.0.1:$port"
 tmp="$(mktemp -d)"
 log="$tmp/server.log"
+
+# Whatever already answers on the port is not the release under test: every check below would pass
+# against it (and "board.mjs new" would write into its boards). Refuse before starting anything.
+if curl -sS -o /dev/null --max-time 2 "$base/" 2>/dev/null; then
+  echo "smoke: $base already answers; stop that server or choose another SMOKE_PORT" >&2
+  exit 1
+fi
 
 # A fresh data dir so the test never reads or writes a developer's boards.
 (cd "$dir" && BOARD_DATA_DIR="$tmp/boards" BOARD_HISTORY_DB="$tmp/history.sqlite" PORT="$port" exec node start.mjs) >"$log" 2>&1 &
@@ -26,7 +34,12 @@ fail() {
 trap 'kill "$server" 2>/dev/null || true' EXIT
 
 for _ in $(seq 1 30); do
-  curl -fsS -o /dev/null "$base/" 2>/dev/null && break
+  if curl -fsS -o /dev/null "$base/" 2>/dev/null; then
+    # An answer only counts if our server is still running: one that died (EADDRINUSE, say)
+    # while another process grabbed the port must not pass.
+    kill -0 "$server" 2>/dev/null || fail "port $port answered but the release server is not running"
+    break
+  fi
   kill -0 "$server" 2>/dev/null || fail "server exited during startup"
   sleep 1
 done
@@ -71,3 +84,6 @@ data_dir="$(cd "$dir" && BOARD_HOME="$tmp/home" node bin/board-ai.mjs data-dir)"
 [ "$data_dir" = "$tmp/home" ] || fail "bin/board-ai.mjs data-dir printed $data_dir, not BOARD_HOME ($tmp/home)"
 grep -q '"bundleDependencies"' "$dir/package.json" || fail "release package.json is not the npm package"
 echo "launcher ok"
+
+# Every answer above came from the release server only if it is still the one listening.
+kill -0 "$server" 2>/dev/null || fail "release server exited during the checks"

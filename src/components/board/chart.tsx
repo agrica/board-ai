@@ -43,9 +43,10 @@ import {
 import type { z } from 'zod';
 import { chartTree, isCartesian, sankeyGraph, type TreeNode } from '@/lib/board/chart-shapes';
 import type { ChartContent, KpiContent } from '@/lib/board/schema';
+import { useFormatters } from '@/lib/i18n/react';
 import { DOWNSAMPLE_THRESHOLD, downsampleRows, overviewIndices, rangeFromOverview, type RowRange, windowRows } from './chart-data';
 import { hasSeriesToggles, seriesColor, SeriesToggles, useSeriesVisibility } from './chart-series';
-import { formatCompact, formatNumber, STATUS_COLOR } from './status';
+import { STATUS_COLOR } from './status';
 
 export { useSeriesVisibility };
 
@@ -156,6 +157,9 @@ function annotationsOf(content: Chart, swap = false): ReactNode[] {
  * it the chart keeps its own toggles above the plot.
  */
 export function ChartView({ content, height, isWall = false, hidden: givenHidden }: { content: Chart; height: number; isWall?: boolean; hidden?: ReadonlySet<string> }) {
+  const f = useFormatters();
+  const formatNumber = (v: number) => f.number.format(v);
+  const formatCompact = (v: number) => f.compact.format(v);
   const { kind, x, series, stacked, unit, yDomain, zoom } = content;
   const horizontal = kind === 'bar' && content.horizontal === true;
   const keys = useMemo(() => series.map((s) => s.key), [series]);
@@ -180,7 +184,7 @@ export function ChartView({ content, height, isWall = false, hidden: givenHidden
   const legend = !isToggled && series.length > 1 ? <Legend wrapperStyle={{ fontSize: 12 }} /> : null;
   const grid = <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" vertical={false} />;
   const xAxis = <XAxis dataKey={x} {...axis} />;
-  // Full fr-FR numbers ("1 234 567") overflow a fixed axis; compact ticks plus a measured width never clip.
+  // Full numbers ("1 234 567") overflow a fixed axis; compact ticks plus a measured width never clip.
   // Bars and areas are read from zero: a composed chart's fitted range would otherwise cut them short.
   const fromZero = kind === 'composed' && series.some((s) => s.type === 'bar' || s.type === 'area');
   const yAxis = (

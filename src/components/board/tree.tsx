@@ -8,8 +8,9 @@ import { Text } from '@astryxdesign/core/Text';
 import { useMemo, useState, type ReactNode } from 'react';
 import type { z } from 'zod';
 import type { StatusT, TreeContent } from '@/lib/board/schema';
+import { useMessages } from '@/lib/i18n/react';
 import { resolveOptionalHref } from './links';
-import { SCROLL_HEIGHT, STATUS_DOT, STATUS_LABEL } from './status';
+import { SCROLL_HEIGHT, STATUS_DOT } from './status';
 
 type Tree = z.infer<typeof TreeContent>;
 type Node = Tree['nodes'][number];
@@ -50,6 +51,7 @@ export function indexTree(nodes: readonly Node[]) {
 }
 
 export function TreeBody({ content, size, label }: { content: Tree; size: keyof typeof SCROLL_HEIGHT; label: string }) {
+  const t = useMessages().card;
   const { children, below } = useMemo(() => indexTree(content.nodes), [content.nodes]);
   // The user's own expand/collapse choices, by node id: a live patch keeps them; untouched nodes follow isOpen.
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
@@ -116,7 +118,7 @@ export function TreeBody({ content, size, label }: { content: Tree; size: keyof 
         <Text type="code" color="secondary" aria-hidden="true">
           {kids.length ? (open ? '▾' : '▸') : BLANK}
         </Text>
-        {node.status ? <StatusDot variant={STATUS_DOT[node.status]} label={STATUS_LABEL[node.status]} /> : null}
+        {node.status ? <StatusDot variant={STATUS_DOT[node.status]} label={t.status[node.status]} /> : null}
         {href ? (
           <Link href={href} tabIndex={-1} maxLines={1}>
             {node.label}
@@ -134,9 +136,9 @@ export function TreeBody({ content, size, label }: { content: Tree; size: keyof 
         {shown ? (
           <HStack gap={1} align="center">
             <HStack aria-hidden="true">
-              <StatusDot variant={STATUS_DOT[shown]} label={STATUS_LABEL[shown]} />
+              <StatusDot variant={STATUS_DOT[shown]} label={t.status[shown]} />
             </HStack>
-            <Text type="supporting" color="secondary">{`En dessous : ${STATUS_LABEL[shown]}`}</Text>
+            <Text type="supporting" color="secondary">{t.treeBelow(t.status[shown])}</Text>
           </HStack>
         ) : null}
       </HStack>
@@ -148,7 +150,7 @@ export function TreeBody({ content, size, label }: { content: Tree; size: keyof 
   if (roots.length === 0) {
     return (
       <Text type="supporting" color="secondary">
-        Arbre vide.
+        {t.treeEmpty}
       </Text>
     );
   }

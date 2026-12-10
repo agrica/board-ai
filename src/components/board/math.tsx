@@ -4,6 +4,7 @@ import { Text } from '@astryxdesign/core/Text';
 import { VStack } from '@astryxdesign/core/Layout';
 import { renderToString } from 'katex';
 import { createElement, memo, type ReactNode } from 'react';
+import { useMessages } from '@/lib/i18n/react';
 
 /**
  * Formulas come from the model, so KaTeX runs with trust off (no \href, \url, \html*), never throws,
@@ -78,7 +79,7 @@ export function renderMath(latex: string, display: 'inline' | 'block'): MathResu
   const nodes = parseMarkup(markup);
   const first = nodes[0];
   // With throwOnError off, a syntax error comes back as a span titled with the message instead of math.
-  if (typeof first === 'object' && first.attrs.class === 'katex-error') return { ok: false, error: first.attrs.title ?? 'Formule invalide' };
+  if (typeof first === 'object' && first.attrs.class === 'katex-error') return { ok: false, error: first.attrs.title ?? '' };
   return { ok: true, node: nodes.map(toReact) };
 }
 
@@ -94,6 +95,7 @@ export const MarkdownMath = memo(function MarkdownMath({ value, display }: { val
 });
 
 export function MathBody({ latex, caption }: { latex: string; caption?: string }) {
+  const t = useMessages().card;
   const result = renderMath(latex, 'block');
   return (
     <VStack gap={2} align="center">
@@ -103,7 +105,7 @@ export function MathBody({ latex, caption }: { latex: string; caption?: string }
         <VStack gap={1}>
           <Text type="code">{latex}</Text>
           <Text type="supporting" color="secondary">
-            {`Formule invalide : ${result.error.replace(/^ParseError: KaTeX parse error: /, '')}`}
+            {result.error ? t.mathInvalidWith(result.error.replace(/^ParseError: KaTeX parse error: /, '')) : t.mathInvalid}
           </Text>
         </VStack>
       )}

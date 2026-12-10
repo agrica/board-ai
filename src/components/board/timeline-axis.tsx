@@ -5,7 +5,10 @@ import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { z } from 'zod';
 import { isoTime, type TimelineContent } from '@/lib/board/schema';
-import { SCROLL_HEIGHT, SERIES_COLORS, STATUS_COLOR, STATUS_LABEL } from './status';
+import { type Formatters, formatters } from '@/lib/i18n/format';
+import { type Messages, messagesFor } from '@/lib/i18n/messages';
+import { useFormatters, useMessages } from '@/lib/i18n/react';
+import { SCROLL_HEIGHT, SERIES_COLORS, STATUS_COLOR } from './status';
 
 type Timeline = z.infer<typeof TimelineContent>;
 type Event = Timeline['events'][number];
@@ -41,10 +44,6 @@ export function timeStep(range: number, target = 6): number {
   return STEPS.find((s) => range / s <= target) ?? STEPS.at(-1)!;
 }
 
-const timeFormat = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
-const dayFormat = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short' });
-const fullFormat = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
-
 /** A label cut to `max` characters, with an ellipsis so the cut shows. */
 export function clipLabel(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, Math.max(1, max - 1))}…` : text;
@@ -53,7 +52,8 @@ export function clipLabel(text: string, max: number): string {
 /** The estimated drawn width of an event label, in user units. */
 export const labelWidth = (label: string) => clipLabel(label, LABEL_MAX).length * CHAR;
 
-const NOW_WIDTH = 'maintenant'.length * CHAR + 3;
+/** Room the "now" label takes right of its line. */
+const nowWidth = (text: string) => text.length * CHAR + 3;
 
 export type Placed = { event: Event; start: number; end: number | null; lane: number; row: number };
 
@@ -114,9 +114,9 @@ export function useNow(intervalMs = 30_000): number | null {
 
 const colorOf = (e: Event) => (e.status ? STATUS_COLOR[e.status] : SERIES_COLORS[0]!);
 
-/** One event as a sentence: the tooltip and the screen-reader list. */
-export const describeEvent = (p: Placed) =>
-  [p.event.label, p.end !== null ? `du ${fullFormat.format(p.start)} au ${fullFormat.format(p.end)}` : fullFormat.format(p.start), p.event.lane, p.event.status ? STATUS_LABEL[p.event.status] : null, p.event.description]
+/** One event as a sentence: the tooltip and the screen-reader list, in the page language (French by default). */
+export const describeEvent = (p: Placed, t: Messages['card'] = messagesFor('fr').card, f: Formatters = formatters('fr')) =>
+  [p.event.label, p.end !== null ? t.timelineSpan(f.full.format(p.start), f.full.format(p.end)) : f.full.format(p.start), p.event.lane, p.event.status ? t.status[p.event.status] : null, p.event.description]
     .filter(Boolean)
     .join(' · ');
 
@@ -140,6 +140,8 @@ function useWidth<T extends HTMLElement>(fallback: number) {
 export function TimelineAxis({ content, size, label }: { content: Timeline; size: keyof typeof SCROLL_HEIGHT; label: string }) {
   const now = useNow();
   const hydrated = useHydrated();
+  const m = useMessages().card;
+  const f = useFormatters();
   const [box, measured] = useWidth<HTMLElement>(WIDTH);
   const width = Math.max(MIN_WIDTH, measured);
   const stamps = content.events.flatMap((e) => [isoTime(e.start ?? e.time), e.end ? isoTime(e.end) : null]).filter((t): t is number => t !== null);
@@ -173,11 +175,12 @@ export function TimelineAxis({ content, size, label }: { content: Timeline; size
   // Day steps and longer start at local midnight, so ticks fall on dates rather than on arbitrary hours.
   const first = step >= DAY ? new Date(new Date(lo).setHours(0, 0, 0, 0)).getTime() + DAY : Math.ceil(lo / step) * step;
   for (let t = first; t <= hi && ticks.length < 40; t += step) ticks.push(t);
-  const tickLabel = (t: number) => (step >= DAY ? dayFormat.format(t) : timeFormat.format(t));
+  const tickLabel = (at: number) => (step >= DAY ? f.shortDay.format(at) : f.time.format(at));
+  const NOW_WIDTH = nowWidth(m.timelineNow);
 
   return (
     <VStack ref={box} isScrollable style={{ maxHeight: SCROLL_HEIGHT[size] }}>
-      <svg viewBox={`0 0 ${width} ${height}`} width="100%" role="img" aria-label={`${label} : frise de ${placed.length} événement${placed.length > 1 ? 's' : ''}`} style={{ display: 'block' }}>
+      <svg viewBox={`0 0 ${width} ${height}`} width="100%" role="img" aria-label={m.timelineLabel(label, placed.length)} style={{ display: 'block' }}>
         {ticks.map((t) => (
           <g key={t}>
             <line x1={X(t)} x2={X(t)} y1={PAD} y2={height - AXIS} stroke="var(--color-border)" strokeWidth={0.5} />
@@ -189,8 +192,8 @@ export function TimelineAxis({ content, size, label }: { content: Timeline; size
         {hasLanes
           ? lanes.map((lane, i) => (
               <text key={`lane${i}`} x={PAD} y={laneTop[i]! + ROW / 2} dominantBaseline="middle" fill="var(--color-text-secondary)" fontSize={FONT}>
-                <title>{lane || 'Autres'}</title>
-                {clipLabel(lane || 'Autres', Math.floor((LANE_LABEL - LABEL_GAP) / CHAR))}
+                <title>{lane || m.timelineOther}</title>
+                {clipLabel(lane || m.timelineOther, Math.floor((LANE_LABEL - LABEL_GAP) / CHAR))}
               </text>
             ))
           : null}
@@ -206,7 +209,7 @@ export function TimelineAxis({ content, size, label }: { content: Timeline; size
           const isFlipped = after + labelWidth(p.event.label) > width - PAD && (!isBar || x1 - x0 < labelWidth(p.event.label) + 2 * LABEL_GAP);
           return (
             <g key={i} data-event={isBar ? 'bar' : 'milestone'}>
-              <title>{describeEvent(p)}</title>
+              <title>{describeEvent(p, m, f)}</title>
               {isBar ? (
                 <rect x={x0} y={cy - ROW / 2 + 3} width={x1 - x0} height={ROW - 6} rx={3} fill={color} fillOpacity={0.35} stroke={color} strokeWidth={1} />
               ) : (
@@ -236,7 +239,7 @@ export function TimelineAxis({ content, size, label }: { content: Timeline; size
               fill="var(--color-text-error)"
               fontSize={FONT}
             >
-              maintenant
+              {m.timelineNow}
             </text>
           </g>
         ) : null}
@@ -244,7 +247,7 @@ export function TimelineAxis({ content, size, label }: { content: Timeline; size
       {/* The drawing is one image to assistive technology; the events are listed for it in order. */}
       <VisuallyHidden as="ul">
         {placed.map((p, i) => (
-          <li key={i}>{describeEvent(p)}</li>
+          <li key={i}>{describeEvent(p, m, f)}</li>
         ))}
       </VisuallyHidden>
     </VStack>

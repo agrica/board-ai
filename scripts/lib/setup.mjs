@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { cliPrefix, missingFiles } from './invocation.mjs';
 
 export const SERVER_NAME = 'board';
 
@@ -57,8 +58,13 @@ export function desktopConfigPath({ env = process.env, platform = process.platfo
   return path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'Claude', 'claude_desktop_config.json');
 }
 
-export function desktopEntry({ node, cli, url }) {
-  return { command: node, args: [cli, 'mcp-bridge', '--url', url] };
+/**
+ * Desktop starts "node board.mjs mcp-bridge", or, when the CLI runs from npm's npx cache (which npm
+ * may clear), "npx --yes <release URL> mcp-bridge". Desktop resolves the bare npx on its own PATH.
+ */
+export function desktopEntry({ node, cli, url, env = {} }) {
+  const [command, ...args] = cliPrefix({ node, cli, env, npx: 'npx' });
+  return { command, args: [...args, 'mcp-bridge', '--url', url] };
 }
 
 /** The --url an entry relays to, when it is a board bridge. */
@@ -115,7 +121,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
  * One setup action on both targets. Returns report lines and whether everything succeeded.
  * action: 'add' | 'check' | 'remove'.
  */
-export async function setup({ action, url, desktop, force = false, dryRun = false, node, cli, claude = runClaude, ping, desktopFile = desktopConfigPath() }) {
+export async function setup({ action, url, desktop, force = false, dryRun = false, node, cli, env = {}, exists = existsSync, claude = runClaude, ping, desktopFile = desktopConfigPath() }) {
   const lines = [];
   let ok = true;
   const say = (line) => lines.push(line);
@@ -174,11 +180,12 @@ export async function setup({ action, url, desktop, force = false, dryRun = fals
       const { config, existed } = await readDesktop(desktopFile);
       const servers = config.mcpServers ?? {};
       const entry = servers[SERVER_NAME];
-      const wanted = desktopEntry({ node, cli, url });
+      const wanted = desktopEntry({ node, cli, url, env });
+      const gone = entry ? missingFiles([String(entry.command ?? ''), ...(Array.isArray(entry.args) ? entry.args.map(String) : [])], exists) : [];
       if (action === 'check') {
         if (!entry) failed(`Claude Desktop: "board" is not in ${desktopFile} (run: board setup --desktop).`);
         else if (bridgeUrl(entry) !== url) failed(`Claude Desktop: "board" does not relay to ${url} (run: board setup --desktop --force).`);
-        else if (!existsSync(entry.args[0])) failed(`Claude Desktop: "board" runs ${entry.args[0]}, which no longer exists (run: board setup --desktop --force).`);
+        else if (gone.length) failed(`Claude Desktop: "board" runs ${gone.join(' and ')}, which no longer exists (run: board setup --desktop --force).`);
         else say(`Claude Desktop: registered in ${desktopFile}`);
       } else if (action === 'add') {
         if (entry && same(entry, wanted)) say(`Claude Desktop: already registered in ${desktopFile}`);

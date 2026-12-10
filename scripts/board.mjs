@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { backupName, createBackup, dataPaths, loadBoardSchema, restoreBackup } from './lib/backup.mjs';
 import { runBridge } from './lib/bridge.mjs';
 import { claudeHook, DEFAULT_BOARD as HOOK_BOARD, HOOK_TIMEOUT_MS, hookSettings } from './lib/claude-hook.mjs';
+import { cliPrefix, missingFiles, shellWords } from './lib/invocation.mjs';
 import { desktopConfigPath, runClaude, setup } from './lib/setup.mjs';
 import { listTemplates, loadTemplate } from './lib/templates.mjs';
 import { EXPORT_FORMATS, exportUrl, fetchExport, importPatch } from './lib/transfer.mjs';
@@ -38,9 +39,10 @@ export const USAGE = `Usage: board <command> [options]
   append <board> <card> <path> <json> [--keep N]
                                               Append values to a content array (rows, lines, sparkline...)
   apply <board> <board.json|-> [--prune]      Settings and cards in one atomic write
-  hook install|uninstall [--board repo] [--dir .] [--allow-worktree-hooks]
+  hook install|uninstall|check [--board repo] [--dir .] [--allow-worktree-hooks]
                                               Git hooks that keep a board of the repository up to date
-                                              (a core.hooksPath inside the work tree needs --allow-worktree-hooks)
+                                              (a core.hooksPath inside the work tree needs --allow-worktree-hooks;
+                                              check reports hooks whose node or CLI file no longer exists)
   git-refresh [--board repo] [--dir .]        What the hooks run: branch, status and recent commits
 
   setup [--desktop] [--check] [--remove] [--dry-run] [--force]
@@ -379,12 +381,14 @@ const slash = (p) => p.split(path.sep).join('/');
 // A line break in a comment would end it, and sh would run the rest as a command.
 const oneLine = (s) => String(s).replace(/[\r\n]+/g, ' ');
 
-export function hookBlock({ board, top, node = process.execPath, cli = fileURLToPath(import.meta.url) }) {
-  // Absolute node path: GUI git clients often run hooks without the user's PATH.
+export function hookBlock({ board, top, node = process.execPath, cli = fileURLToPath(import.meta.url), env = process.env, npx }) {
+  // Absolute node path: GUI git clients often run hooks without the user's PATH. Run through npx,
+  // the CLI sits in npm's cache, which npm may clear: the hook then calls npx with the release URL.
+  const prefix = cliPrefix({ node, cli, env, npx }).map((word) => sh(slash(word)));
   return [
     MARK_START,
     `# Refreshes the "${oneLine(board)}" board after git changes. Remove with: board hook uninstall --dir ${oneLine(sh(slash(top)))}`,
-    `${sh(slash(node))} ${sh(slash(cli))} git-refresh --board ${sh(board)} --dir ${sh(slash(top))} >/dev/null 2>&1 || true`,
+    `${prefix.join(' ')} git-refresh --board ${sh(board)} --dir ${sh(slash(top))} >/dev/null 2>&1 || true`,
     MARK_END,
   ].join('\n');
 }
@@ -443,10 +447,10 @@ async function isLink(file) {
  * block inserted after its shebang (so a final `exit` in it cannot skip ours, and ours never
  * exits); any other hook is left untouched and reported.
  */
-export async function installHooks({ dir, board, git = runGit, node, cli, allowWorktree = false }) {
+export async function installHooks({ dir, board, git = runGit, node, cli, env, npx, allowWorktree = false }) {
   if (!BOARD_ID.test(board)) throw new CliError(`Invalid board "${oneLine(board)}": use 1-64 lowercase letters, digits, "-" or "_", starting with a letter or digit.`, 2);
   const { top, hooks } = await hooksDir(dir, git, allowWorktree);
-  const block = hookBlock({ board, top, node, cli });
+  const block = hookBlock({ board, top, node, cli, env, npx });
   const report = [];
   const refused = [];
   for (const name of HOOKS) {
@@ -498,6 +502,27 @@ export async function uninstallHooks({ dir, git = runGit, allowWorktree = false 
     }
   }
   return { hooks, report };
+}
+
+/**
+ * Reports, for each hook holding our block, whether the command it runs can still start: the node
+ * binary and the CLI file must exist (an npx command has nothing of ours to check).
+ */
+export async function checkHooks({ dir, git = runGit, allowWorktree = false, exists }) {
+  const { hooks } = await hooksDir(dir, git, allowWorktree);
+  const report = [];
+  const broken = [];
+  for (const name of HOOKS) {
+    const text = await readOptional(path.join(hooks, name));
+    const start = text?.indexOf(MARK_START) ?? -1;
+    if (start < 0) continue;
+    const line = text.slice(start).split('\n').find((l) => l.includes(' git-refresh '));
+    const missing = line ? missingFiles(shellWords(line.trim()), exists) : [];
+    if (!line) broken.push(`${name}: the board-ai block has no git-refresh command (run: board hook install).`);
+    else if (missing.length) broken.push(`${name}: runs ${missing.join(' and ')}, which no longer exists (run: board hook install).`);
+    else report.push(`${name}: ok`);
+  }
+  return { hooks, report, broken };
 }
 
 // ---------- commands ----------
@@ -569,7 +594,7 @@ async function command({ positional, flags }, io) {
       const dir = path.resolve(io.cwd, typeof flags.dir === 'string' ? flags.dir : '.');
       if (action === 'install') {
         const board = typeof flags.board === 'string' ? flags.board : 'repo';
-        const result = await installHooks({ dir, board, git: io.git, node: io.node, cli: io.cli, allowWorktree: flags['allow-worktree-hooks'] === true });
+        const result = await installHooks({ dir, board, git: io.git, node: io.node, cli: io.cli, env: io.env, npx: io.npx, allowWorktree: flags['allow-worktree-hooks'] === true });
         for (const line of result.report) out(line);
         for (const line of result.refused) io.stderr(`${line}\n`);
         return result.refused.length ? 1 : 0;
@@ -580,7 +605,14 @@ async function command({ positional, flags }, io) {
         if (!result.report.length) out('No board-ai hook found.');
         return 0;
       }
-      throw new CliError('Usage: board hook install|uninstall [--board repo] [--dir .] [--allow-worktree-hooks]', 2);
+      if (action === 'check') {
+        const result = await checkHooks({ dir, git: io.git, allowWorktree: flags['allow-worktree-hooks'] === true, exists: io.exists });
+        for (const line of result.report) out(line);
+        for (const line of result.broken) io.stderr(`${line}\n`);
+        if (!result.report.length && !result.broken.length) out('No board-ai hook found.');
+        return result.broken.length ? 1 : 0;
+      }
+      throw new CliError('Usage: board hook install|uninstall|check [--board repo] [--dir .] [--allow-worktree-hooks]', 2);
     }
     case 'setup': {
       if (flags.check && flags.remove) throw new CliError('Use --check or --remove, not both.', 2);
@@ -594,6 +626,9 @@ async function command({ positional, flags }, io) {
         dryRun: flags['dry-run'] === true,
         node: io.node ?? process.execPath,
         cli: io.cli ?? fileURLToPath(import.meta.url),
+        env: io.env,
+        npx: io.npx,
+        exists: io.exists,
         claude: io.claude ?? ((claudeArgs) => runClaude(claudeArgs)),
         ping: () => client().callTool('board_list', {}),
         desktopFile: io.desktopFile ?? desktopConfigPath({ env: io.env }),
@@ -711,7 +746,8 @@ async function command({ positional, flags }, io) {
       const board = typeof flags.board === 'string' ? flags.board : HOOK_BOARD;
       if (!BOARD_ID.test(board)) throw new CliError(`Invalid board "${oneLine(board)}".`, 2);
       if (flags['print-config']) {
-        out(JSON.stringify(hookSettings({ node: io.node ?? process.execPath, cli: io.cli ?? fileURLToPath(import.meta.url), board }), null, 2));
+        const prefix = cliPrefix({ node: io.node ?? process.execPath, cli: io.cli ?? fileURLToPath(import.meta.url), env: io.env, npx: io.npx });
+        out(JSON.stringify(hookSettings({ prefix, board }), null, 2));
         return 0;
       }
       // A hook must never slow down or fail Claude: bounded in time, and every error is swallowed.

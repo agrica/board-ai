@@ -5,6 +5,7 @@
  */
 import os from 'node:os';
 import path from 'node:path';
+import { RELEASE_URL } from './invocation.mjs';
 
 export const NODE_MIN = [24, 0];
 export const DEFAULT_PORT = 3333;
@@ -14,7 +15,7 @@ export const LAUNCHER_USAGE = `Usage: board-ai [start] [--port N] [--no-open]
        board-ai <command> ...     Any board CLI command (board-ai help-cli lists them)
 
 board-ai is run with npx from the GitHub release (nothing is published to npm):
-  npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz [command]
+  npx ${RELEASE_URL} [command]
 
 start (the default) serves the board on http://127.0.0.1:<port> only and opens it in the browser.
 Data goes to BOARD_HOME if set, else %LOCALAPPDATA%\\board-ai (Windows) or $XDG_DATA_HOME/board-ai,
@@ -133,7 +134,12 @@ export async function launch(argv, deps) {
     out(`${dir}\n`);
     return 0;
   }
-  if (args.command === 'cli') return deps.runCli(args.argv);
+  if (args.command === 'cli') {
+    // npm sets npm_command=exec for npx: the CLI then lives in npm's npx cache, so the hooks and
+    // configs it writes must call npx back rather than a path npm may clear.
+    if (env.npm_command === 'exec' && !env.BOARD_VIA_NPX) env.BOARD_VIA_NPX = '1';
+    return deps.runCli(args.argv);
+  }
   // The server has no login: it only ever listens on loopback, whatever HOSTNAME says.
   env.HOSTNAME = '127.0.0.1';
   env.PORT = args.port ?? env.PORT ?? String(DEFAULT_PORT);

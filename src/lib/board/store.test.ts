@@ -604,8 +604,9 @@ describe('audit fixes', () => {
       [2, 'write', 'Two'],
       [1, 'write', 'One'],
     ]);
-    // The page holds the file's version, not the relabeled one: it gets a snapshot.
-    expect(onBoard.mock.calls[0]).toHaveLength(1);
+    // The file's version 1 was read as 3 (above the saved rows), so the page holds the version this
+    // write replaced and gets a patch.
+    expect(onBoard.mock.calls[0]).toHaveLength(2);
   });
 
   it('saves no version for a write made with history: false', async () => {

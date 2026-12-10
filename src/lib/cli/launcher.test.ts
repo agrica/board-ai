@@ -116,6 +116,18 @@ describe('launch', () => {
     expect(d.startServer).not.toHaveBeenCalled();
   });
 
+  it('tells the CLI it runs through npx, so hooks it writes call npx back', async () => {
+    const viaNpx = deps({ env: { npm_command: 'exec' } });
+    await launch(['hook', 'install'], viaNpx.d);
+    expect(viaNpx.d.env.BOARD_VIA_NPX).toBe('1');
+    const unpacked = deps();
+    await launch(['hook', 'install'], unpacked.d);
+    expect(unpacked.d.env.BOARD_VIA_NPX).toBeUndefined();
+    const kept = deps({ env: { npm_command: 'exec', BOARD_VIA_NPX: '0' } });
+    await launch(['hook', 'install'], kept.d);
+    expect(kept.d.env.BOARD_VIA_NPX).toBe('0');
+  });
+
   it('prints help, the data folder, and refuses old Node.js or bad options', async () => {
     const help = deps();
     expect(await launch(['help'], help.d)).toBe(0);

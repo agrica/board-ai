@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { CardT } from '@/lib/board/schema';
-import { cardText, isError, isFiltering, isProblem, isStale, matches, normalize, readFilter, staleAt, writeFilter } from './filter';
+import * as z from 'zod';
+import { arrayFields } from '@/lib/board/card-patch';
+import { CARD_TYPES, CardContent, type CardT } from '@/lib/board/schema';
+import { NOT_PROBLEM_ARRAYS, PROBLEM_ARRAYS, cardText, isError, isFiltering, isProblem, isStale, matches, normalize, readFilter, staleAt, writeFilter } from './filter';
 
 const card = (content: unknown, extra: Partial<CardT> = {}): CardT =>
   ({ id: 'c', title: 'Carte', updatedAt: '2026-12-10T08:00:00Z', content, ...extra }) as CardT;
@@ -36,6 +38,89 @@ describe('isProblem', () => {
     ['info log lines', card({ type: 'log', lines: [{ text: 'ok', level: 'info' }, 'raw'] })],
   ])('leaves %s alone', (_, c) => {
     expect(isProblem(c)).toBe(false);
+  });
+});
+
+/**
+ * One card per (type, array) the schema lets carry a status on an element, each with a single error element.
+ * PROBLEM_ARRAYS is read from the schema, so a card type added with a status-bearing array fails here until
+ * it gets a sample, which proves the problem filter (and notifications, tab flags, exports) see it.
+ */
+const ERROR_SAMPLES: Record<string, unknown> = {
+  'list.items': { type: 'list', items: [{ label: 'ok' }, { label: 'x', status: 'error' }] },
+  'status.items': { type: 'status', items: [{ label: 'api', status: 'ok' }, { label: 'db', status: 'error' }] },
+  'progress.items': { type: 'progress', items: [{ label: 'x', value: 10, status: 'error' }] },
+  'gauge.items': { type: 'gauge', items: [{ label: 'cpu', value: 95, thresholds: [{ at: 0, status: 'ok' }, { at: 90, status: 'error' }] }] },
+  'timeline.events': { type: 'timeline', events: [{ time: 'J-1', label: 'x', status: 'error' }] },
+  'log.lines': { type: 'log', lines: [{ text: 'fine' }, { text: 'boom', level: 'error' }] },
+  'kanban.items': { type: 'kanban', columns: [{ id: 'todo', label: 'À faire' }, { id: 'done', label: 'Fait' }], items: [{ label: 'x', column: 'todo', status: 'error' }] },
+  'tree.nodes': {
+    type: 'tree',
+    nodes: [{ id: 'root', label: 'Racine' }, { id: 'a', parent: 'root', label: 'A', status: 'ok' }, { id: 'b', parent: 'a', label: 'B', status: 'error' }],
+  },
+};
+
+const unwrap = (schema: z.ZodType): z.ZodType => {
+  const inner = (schema.def as { innerType?: z.ZodType }).innerType;
+  return inner ? unwrap(inner) : schema;
+};
+const elementShapes = (schema: z.ZodType): Record<string, z.ZodType>[] => {
+  const s = unwrap(schema);
+  if (s instanceof z.ZodObject) return [s.shape as Record<string, z.ZodType>];
+  if (s instanceof z.ZodUnion) return (s.options as z.ZodType[]).flatMap(elementShapes);
+  return [];
+};
+
+describe('problem arrays follow the schema', () => {
+  const covered = [...PROBLEM_ARRAYS].flatMap(([type, fields]) => fields.map((field) => `${type}.${field}`));
+
+  it('reads every card type of the schema', () => {
+    expect([...PROBLEM_ARRAYS.keys()].toSorted()).toEqual([...CARD_TYPES].toSorted());
+  });
+
+  it('has an error sample for every status-bearing array, and only for those', () => {
+    expect(covered.toSorted()).toEqual(Object.keys(ERROR_SAMPLES).toSorted());
+    expect(covered).toContain('tree.nodes');
+  });
+
+  it.each(Object.entries(ERROR_SAMPLES))('flags one error element in %s', (_, content) => {
+    const parsed = CardContent.parse(content);
+    expect(isProblem(card(parsed))).toBe(true);
+    expect(isError(card(parsed))).toBe(true);
+  });
+
+  it('flags a warning deep in a tree as a problem but not as an error', () => {
+    const tree = card(CardContent.parse({ type: 'tree', nodes: [{ id: 'r', label: 'R' }, { id: 'c', parent: 'r', label: 'C' }, { id: 'g', parent: 'c', label: 'G', status: 'warning' }] }));
+    expect(isProblem(tree)).toBe(true);
+    expect(isError(tree)).toBe(false);
+  });
+
+  it('names every status enum on an element status, tone or level, the fields the filter reads', () => {
+    // A field typed with a status-like enum under another name (severity...) would escape the filter.
+    const misnamed: string[] = [];
+    for (const type of CARD_TYPES) {
+      const shape = CardContent.options.find((o) => o.shape.type.value === type)!.shape as Record<string, z.ZodType>;
+      for (const field of arrayFields(type)) {
+        const array = unwrap(shape[field]!);
+        if (!(array instanceof z.ZodArray)) continue;
+        for (const element of elementShapes(array.element as z.ZodType)) {
+          for (const [key, value] of Object.entries(element)) {
+            const inner = unwrap(value);
+            const isStatusEnum = inner instanceof z.ZodEnum && inner.options.some((o) => o === 'error' || o === 'warning' || o === 'warn');
+            if (isStatusEnum && !['status', 'tone', 'level'].includes(key)) misnamed.push(`${type}.${field}[].${key}`);
+          }
+        }
+      }
+    }
+    expect(misnamed).toEqual([]);
+  });
+
+  it('leaves decorative statuses alone', () => {
+    expect([...NOT_PROBLEM_ARRAYS].every((key) => !covered.includes(key))).toBe(true);
+    const chart = CardContent.parse({ type: 'chart', kind: 'line', x: 'd', series: [{ key: 'v' }], data: [{ d: 'a', v: 1 }], annotations: [{ kind: 'line', axis: 'y', value: 1, status: 'error' }] });
+    const figure = { type: 'figure', shapes: [{ kind: 'point', at: [0, 0], color: 'error' }] };
+    expect(isProblem(card(chart))).toBe(false);
+    expect(isProblem(card(figure))).toBe(false);
   });
 });
 

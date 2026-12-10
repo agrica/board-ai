@@ -3,9 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as cli from '../../../scripts/board.mjs';
+import { RELEASE_URL } from '../../../scripts/lib/invocation.mjs';
 import { bridgeUrl, desktopConfigPath, registeredUrl, resolveClaude, runClaude } from '../../../scripts/lib/setup.mjs';
 
 const MCP_URL = 'http://127.0.0.1:3333/api/mcp';
+// A real binary: setup --check reports a Desktop entry whose node no longer exists.
+const NODE = process.execPath;
 let dir: string;
 let desktopFile: string;
 let out: string;
@@ -47,7 +50,7 @@ const ping = async (_url: string, init: RequestInit) =>
 const down = async () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
 
 function setup(argv: string[], over: cli.RunOptions = {}) {
-  return cli.run(['setup', ...argv], { claude, desktopFile, node: '/usr/bin/node', cli: path.join(dir, 'board.mjs'), env: {}, fetch: ping as never, stdout: (t) => (out += t), stderr: (t) => (out += t), ...over });
+  return cli.run(['setup', ...argv], { claude, desktopFile, node: NODE, cli: path.join(dir, 'board.mjs'), env: {}, fetch: ping as never, stdout: (t) => (out += t), stderr: (t) => (out += t), ...over });
 }
 
 const failing = async (args: string[]) => (args[1] === 'get' ? { code: 1, stdout: '', stderr: '', missing: false } : { code: 1, stdout: '', stderr: 'denied', missing: false });
@@ -125,7 +128,7 @@ describe('setup for Claude Desktop', () => {
     const config = JSON.parse(await readFile(desktopFile, 'utf8'));
     expect(config).toEqual({
       theme: 'dark',
-      mcpServers: { other: { command: 'x' }, board: { command: '/usr/bin/node', args: [path.join(dir, 'board.mjs'), 'mcp-bridge', '--url', MCP_URL] } },
+      mcpServers: { other: { command: 'x' }, board: { command: NODE, args: [path.join(dir, 'board.mjs'), 'mcp-bridge', '--url', MCP_URL] } },
     });
     expect(JSON.parse(await readFile(`${desktopFile}.bak`, 'utf8')).mcpServers.board).toBeUndefined();
     out = '';
@@ -201,6 +204,40 @@ describe('setup for Claude Desktop', () => {
     expect(await mode(`${desktopFile}.bak`)).toBe(0o640);
     expect(await setup(['--desktop', '--remove'])).toBe(0);
     expect(await mode(desktopFile)).toBe(0o640);
+  });
+});
+
+describe('setup for Claude Desktop through npx', () => {
+  it('writes an npx command when the CLI runs from the npx cache, which --check accepts without any file', async () => {
+    registered = MCP_URL;
+    const cliInCache = path.join(dir, '_npx', '0a1b2c', 'node_modules', 'board-ai', 'board.mjs');
+    expect(await setup(['--desktop'], { cli: cliInCache })).toBe(0);
+    const entry = JSON.parse(await readFile(desktopFile, 'utf8')).mcpServers.board;
+    expect(entry).toEqual({ command: 'npx', args: ['--yes', RELEASE_URL, 'mcp-bridge', '--url', MCP_URL] });
+    expect(bridgeUrl(entry)).toBe(MCP_URL);
+    out = '';
+    // The cached board.mjs does not exist: the npx command does not need it.
+    expect(await setup(['--desktop', '--check'], { cli: cliInCache })).toBe(0);
+    expect(out).toContain('Claude Desktop: registered in');
+    out = '';
+    expect(await setup(['--desktop'], { cli: cliInCache })).toBe(0);
+    expect(out).toContain('Claude Desktop: already registered');
+  });
+
+  it('follows the launcher variable and a pinned release URL', async () => {
+    const pinned = 'https://github.com/jmorille/board-ai/releases/download/v1.0.0/board-ai.tgz';
+    expect(await setup(['--desktop', '--dry-run'], { env: { BOARD_VIA_NPX: '1', BOARD_RELEASE_URL: pinned } })).toBe(0);
+    expect(out).toContain(JSON.stringify({ command: 'npx', args: ['--yes', pinned, 'mcp-bridge', '--url', MCP_URL] }));
+  });
+
+  it('reports an entry whose node binary no longer exists', async () => {
+    registered = MCP_URL;
+    await writeFile(path.join(dir, 'board.mjs'), '');
+    const oldNode = path.join(dir, 'old-node', 'node');
+    await (await import('node:fs/promises')).mkdir(path.dirname(desktopFile), { recursive: true });
+    await writeFile(desktopFile, JSON.stringify({ mcpServers: { board: { command: oldNode, args: [path.join(dir, 'board.mjs'), 'mcp-bridge', '--url', MCP_URL] } } }));
+    expect(await setup(['--desktop', '--check'])).toBe(1);
+    expect(out).toContain(`Claude Desktop: "board" runs ${oldNode}, which no longer exists`);
   });
 });
 

@@ -99,8 +99,12 @@ export async function claudeHook({ raw, board = DEFAULT_BOARD, client, now = new
 /** The settings.json block the user adds to Claude Code (never written by this command). */
 const slash = (p) => p.replaceAll('\\', '/');
 
-export function hookSettings({ node, cli, board = DEFAULT_BOARD }) {
-  const command = `"${slash(node)}" "${slash(cli)}" claude-hook --board ${board}`;
+/**
+ * prefix: the words that start the CLI ([node, cli], or [npx, "--yes", release URL] when the CLI
+ * runs from npm's npx cache, which npm may clear); node and cli build [node, cli] when it is absent.
+ */
+export function hookSettings({ node, cli, prefix = [node, cli], board = DEFAULT_BOARD }) {
+  const command = `${prefix.map((word) => `"${slash(word)}"`).join(' ')} claude-hook --board ${board}`;
   const hook = { type: 'command', command, timeout: 5 };
   return { hooks: { PostToolUse: [{ matcher: 'TodoWrite', hooks: [hook] }], Stop: [{ hooks: [hook] }], SubagentStop: [{ hooks: [hook] }] } };
 }

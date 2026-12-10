@@ -92,6 +92,32 @@ describe('deleteBoard with expectedVersion', () => {
   });
 });
 
+/** A server restart: fresh module state over the same data folder and history file. */
+async function restart() {
+  await ctx.store.disposeStore();
+  const history = await import('./history');
+  history.closeHistory();
+  delete (globalThis as { __boardStore?: unknown }).__boardStore;
+  vi.resetModules();
+  const store = await import('@/lib/board/store');
+  // freshStore's cleanup disposes the store it imported: stop this one's watcher too.
+  const cleanup = ctx.cleanup;
+  ctx = { ...ctx, store, cleanup: async () => (await store.disposeStore(), cleanup()) };
+}
+
+async function handEdit(title: string) {
+  const board = (await ctx.store.getBoard('main'))!;
+  const onBoard = vi.fn<(board: BoardT | null) => void>();
+  const off = ctx.store.subscribe('main', onBoard);
+  // The file keeps the version it had: the edit is numbered in memory only.
+  await writeFile(path.join(ctx.dir, 'main.json'), JSON.stringify({ ...board, title }));
+  await vi.waitFor(() => expect(onBoard).toHaveBeenCalled(), { timeout: 5000 });
+  off();
+  return onBoard.mock.calls[0]![0]!;
+}
+
+const historyRows = async () => (await ctx.store.boardHistory('main')).map((r) => [r.version, r.reason, r.title]);
+
 describe('hand edits and history keys', () => {
   it('saves a reloaded board above the highest saved version instead of over an older row', async () => {
     const v1 = await ctx.store.configureBoard('main', { title: 'One' });
@@ -99,7 +125,8 @@ describe('hand edits and history keys', () => {
     await ctx.store.disposeStore();
     // An old copy (version 1) put back while the server was stopped, then edited by hand once it runs.
     await writeFile(path.join(ctx.dir, 'main.json'), JSON.stringify({ ...v1, title: 'Old copy' }));
-    expect(await ctx.store.getBoard('main')).toMatchObject({ version: 1, title: 'Old copy' });
+    // Version 1 already names "One" in history: the old copy is numbered above the saved rows.
+    expect(await ctx.store.getBoard('main')).toMatchObject({ version: 4, title: 'Old copy' });
     const onBoard = vi.fn<(board: BoardT | null) => void>();
     ctx.store.subscribe('main', onBoard);
     await writeFile(path.join(ctx.dir, 'main.json'), JSON.stringify({ ...v1, title: 'Edited' }));
@@ -112,6 +139,50 @@ describe('hand edits and history keys', () => {
       [1, 'One'],
     ]);
     expect(onBoard.mock.calls[0]![0]).toMatchObject({ title: 'Edited', version: 5 });
+  });
+
+  it('keeps refusing a stale expectedVersion after a hand edit and a restart', async () => {
+    await ctx.store.configureBoard('main', { title: 'Agent' });
+    expect(await handEdit('User')).toMatchObject({ version: 2, title: 'User' });
+    await restart();
+    // The file still says version 1, which history holds as "Agent": the board is read as version 2.
+    expect(JSON.parse(await (await import('node:fs/promises')).readFile(path.join(ctx.dir, 'main.json'), 'utf8')).version).toBe(1);
+    expect(await ctx.store.getBoard('main')).toMatchObject({ version: 2, title: 'User' });
+    await expect(ctx.store.configureBoard('main', { title: 'Stale' }, { expectedVersion: 1 })).rejects.toThrow(/changed \(version 2, you expected 1/);
+    const next = await ctx.store.configureBoard('main', { subtitle: 'ok' }, { expectedVersion: 2 });
+    expect(next).toMatchObject({ version: 3, title: 'User' });
+    expect(await historyRows()).toEqual([
+      [2, 'write', 'User'],
+      [1, 'write', 'Agent'],
+    ]);
+    // Each saved version names one content: version 1 is still the agent's.
+    expect(await ctx.store.restoreBoard('main', 1)).toMatchObject({ version: 4, title: 'Agent' });
+  });
+
+  it('does not replace a saved version when deleting after a hand edit and a restart', async () => {
+    await ctx.store.configureBoard('main', { title: 'Agent' });
+    await handEdit('User');
+    await restart();
+    await expect(ctx.store.deleteBoard('main', { expectedVersion: 1 })).rejects.toThrow(/version 2/);
+    expect(await ctx.store.deleteBoard('main')).toBe(true);
+    expect(await historyRows()).toEqual([
+      [2, 'delete', 'User'],
+      [1, 'write', 'Agent'],
+    ]);
+  });
+
+  it('files a delete snapshot above a row saved by another process for the same version', async () => {
+    await ctx.store.configureBoard('main', { title: 'One' });
+    const current = await ctx.store.configureBoard('main', { title: 'Two' });
+    // A CLI script sharing the history file saved a row under the version the server has cached.
+    const history = await import('./history');
+    history.recordVersion({ ...current, title: 'From the CLI' }, 'user');
+    await ctx.store.deleteBoard('main');
+    expect(await historyRows()).toEqual([
+      [3, 'delete', 'Two'],
+      [2, 'user', 'From the CLI'],
+      [1, 'write', 'One'],
+    ]);
   });
 });
 

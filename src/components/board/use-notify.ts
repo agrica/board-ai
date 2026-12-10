@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { BoardT, CardT } from '@/lib/board/schema';
+import { type Messages, messagesFor } from '@/lib/i18n/messages';
+import { useMessages } from '@/lib/i18n/react';
 import { isError } from './filter';
 
 /**
@@ -24,10 +26,11 @@ export function newErrors(previous: Set<string> | null, cards: CardT[]): CardT[]
   return cards.filter((card) => isError(card) && !previous.has(card.id));
 }
 
-export function notificationText(boardTitle: string, cards: CardT[]): { title: string; body: string } {
-  if (cards.length === 1) return { title: `${boardTitle} : erreur`, body: (cards[0] as CardT).title };
+/** The notification's wording, in the page language (French by default). */
+export function notificationText(boardTitle: string, cards: CardT[], t: Messages['notification'] = messagesFor('fr').notification): { title: string; body: string } {
+  if (cards.length === 1) return { title: t.one(boardTitle), body: (cards[0] as CardT).title };
   const names = cards.slice(0, 3).map((card) => card.title).join(', ');
-  return { title: `${boardTitle} : ${cards.length} cartes en erreur`, body: cards.length > 3 ? `${names}…` : names };
+  return { title: t.many(boardTitle, cards.length), body: cards.length > 3 ? `${names}…` : names };
 }
 
 function readStored(id: string): boolean {
@@ -83,9 +86,10 @@ export function useDesktopNotifications(id: string, board: BoardT | null, open: 
   const previous = useRef<Set<string> | null>(null);
   const pending = useRef(new Map<string, CardT>());
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const latest = useRef({ title: board?.title ?? id, open });
+  const t = useMessages().notification;
+  const latest = useRef({ title: board?.title ?? id, open, t });
   useEffect(() => {
-    latest.current = { title: board?.title ?? id, open };
+    latest.current = { title: board?.title ?? id, open, t };
   });
 
   const flush = useCallback(() => {
@@ -94,7 +98,7 @@ export function useDesktopNotifications(id: string, board: BoardT | null, open: 
     pending.current.clear();
     // Read again at send time: the user may have opted out, or come back to the tab, during the burst window.
     if (cards.length === 0 || notifyState(id) !== 'on' || isWatched()) return;
-    const { title, body } = notificationText(latest.current.title, cards);
+    const { title, body } = notificationText(latest.current.title, cards, latest.current.t);
     // The tag replaces an older notification of this board still on screen instead of stacking a new one.
     const notification = new Notification(title, { body, tag: `board-ai-${id}`, icon: '/icon.svg' });
     notification.addEventListener('click', () => {
