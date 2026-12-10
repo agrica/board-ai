@@ -44,8 +44,11 @@ describe('tool catalogue', () => {
   it('keeps tools/list small: card contents are not inlined in the write tools', async () => {
     const { tools } = await client.listTools();
     const size = JSON.stringify(tools).length;
-    // Was about 88 KB with the full card schema inlined twice.
-    expect(size).toBeLessThan(45_000);
+    // Was about 88 KB with the full card schema inlined twice, then 44.6 KB before board_patch_card
+    // went and the advertised schemas were slimmed (lean-schema.ts): about 31.5 KB.
+    expect(size).toBeLessThan(33_000);
+    expect(JSON.stringify(tools)).not.toContain('$schema');
+    expect(JSON.stringify(tools)).not.toContain('"pattern"');
     const apply = tools.find((t) => t.name === 'board_apply')!;
     expect(JSON.stringify(apply).length).toBeLessThan(10_000);
     expect(tools.find((t) => t.name === 'board_report')?.annotations).toMatchObject({ destructiveHint: false, idempotentHint: false, readOnlyHint: false });

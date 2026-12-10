@@ -1,4 +1,4 @@
-import { BOARD_LINK, CARD_LINK } from '@/lib/board/schema';
+import { BOARD_LINK, CARD_LINK } from '@/lib/board/schema-plain';
 
 /** The DOM id of a card, so links and the detail drill-down can scroll to it. */
 export const cardAnchor = (id: string) => `card-${id}`;

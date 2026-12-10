@@ -14,7 +14,7 @@ import { backupName, createBackup, dataPaths, loadBoardSchema, restoreBackup } f
 import { runBridge } from './lib/bridge.mjs';
 import { claudeHook, DEFAULT_BOARD as HOOK_BOARD, HOOK_TIMEOUT_MS, hookSettings } from './lib/claude-hook.mjs';
 import { cliPrefix, missingFiles, shellWords } from './lib/invocation.mjs';
-import { desktopConfigPath, runClaude, setup } from './lib/setup.mjs';
+import { claudeSettingsPaths, desktopConfigPath, runClaude, setup } from './lib/setup.mjs';
 import { listTemplates, loadTemplate } from './lib/templates.mjs';
 import { EXPORT_FORMATS, exportUrl, fetchExport, importPatch } from './lib/transfer.mjs';
 
@@ -62,7 +62,7 @@ export const USAGE = `Usage: board <command> [options]
                                               Fill a table or chart card from a CSV file; with --key, rows
                                               with the same key are replaced and others appended
   claude-hook [--board session] [--print-config]
-                                              Claude Code hook (JSON on stdin): TodoWrite -> plan, Stop -> journal.
+                                              Claude Code hook (JSON on stdin): TodoWrite and Task* -> plan, Stop -> journal.
                                               Always exits 0. --print-config prints the settings.json block
 
 Write commands accept --expected-version N. The server is BOARD_PUBLIC_URL, or http://127.0.0.1:$PORT (default 3333).
@@ -100,9 +100,11 @@ export function parseSse(text) {
  * A minimal MCP client: initialize once, then tools/call. Handles both response framings the
  * Streamable HTTP transport allows (a JSON body or an SSE stream).
  */
-export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000, endpoint = '/api/mcp' }) {
+export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000, endpoint = '/api/mcp', handshake = true }) {
   let session;
-  let protocol;
+  // Without the handshake (one-shot callers such as claude-hook: the endpoint serves each request
+  // statelessly), every tools/call is a single POST that names the protocol revision itself.
+  let protocol = handshake ? undefined : PROTOCOL_VERSION;
   let nextId = 1;
   let ready;
 
@@ -146,8 +148,10 @@ export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000
   return {
     /** Calls a tool; a tool error (isError) becomes a CliError carrying the server's text. */
     async callTool(name, args) {
-      ready ??= initialize();
-      await ready;
+      if (handshake) {
+        ready ??= initialize();
+        await ready;
+      }
       const result = await post({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } });
       const text = (result.content ?? [])
         .filter((c) => c.type === 'text')
@@ -577,7 +581,7 @@ async function command({ positional, flags }, io) {
       const input = Array.isArray(data) ? { cards: data } : data;
       if (!input || typeof input !== 'object' || !Array.isArray(input.cards)) throw new CliError(`${args[1]} must hold {"cards": [...]} (and optional settings) or an array of cards.`, 2);
       const { board: _ignored, ...rest } = input;
-      out(headline((await client().callTool('board_apply', { ...rest, board: args[0], prune: Boolean(flags.prune), ...versionOpt(flags) })).text));
+      out(headline((await client().callTool('board_apply', { ...rest, board: args[0], prune: Boolean(flags.prune), ...(flags.prune && { confirm: true }), ...versionOpt(flags) })).text));
       return 0;
     }
     case 'git-refresh': {
@@ -632,6 +636,7 @@ async function command({ positional, flags }, io) {
         claude: io.claude ?? ((claudeArgs) => runClaude(claudeArgs)),
         ping: () => client().callTool('board_list', {}),
         desktopFile: io.desktopFile ?? desktopConfigPath({ env: io.env }),
+        claudeSettingsFiles: io.claudeSettingsFiles ?? claudeSettingsPaths({ cwd: io.cwd }),
       });
       for (const line of result.lines) out(line);
       return result.ok ? 0 : 1;
@@ -753,7 +758,9 @@ async function command({ positional, flags }, io) {
       // A hook must never slow down or fail Claude: bounded in time, and every error is swallowed.
       let timer;
       try {
-        const work = (async () => claudeHook({ raw: await io.stdin(), board, client: client(), now: io.now?.() ?? new Date() }))();
+        // One POST per event: no MCP handshake (see createClient).
+        const hookClient = io.client ?? createClient({ url: baseUrl(io.env), fetch: io.fetch, timeoutMs: io.timeoutMs, endpoint: mcpEndpoint(flags, io.env), handshake: false });
+        const work = (async () => claudeHook({ raw: await io.stdin(), board, client: hookClient, now: io.now?.() ?? new Date(), ...(io.hookStateDir && { stateDir: io.hookStateDir }) }))();
         const limit = new Promise((_resolve, reject) => {
           timer = setTimeout(() => reject(new Error(`gave up after ${io.hookTimeoutMs ?? HOOK_TIMEOUT_MS} ms`)), io.hookTimeoutMs ?? HOOK_TIMEOUT_MS);
         });

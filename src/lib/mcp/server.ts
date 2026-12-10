@@ -9,7 +9,7 @@ import { changesSince } from '@/lib/board/changes';
 import { toMarkdown } from '@/lib/board/export';
 import { logLinesByItem } from '@/lib/board/acks';
 import { listFeedback } from '@/lib/board/feedback';
-import { BoardSettings, CARD_TYPES, CardInput, Id, type BoardT, type CardT, type FeedbackT } from '@/lib/board/schema';
+import { BoardSettings, CARD_TYPES, CardInput, Id, ID_PATTERN, type BoardT, type CardT, type FeedbackT } from '@/lib/board/schema';
 import {
   AGENT_STATES,
   AGENTS_JOURNAL_KEEP,
@@ -39,16 +39,41 @@ import { BOARD_URL, boardUrl } from '@/lib/board/url';
 import { currentWorkspace } from '@/lib/board/workspace';
 import { issues } from '@/lib/zod-issues';
 import { confirmDestructive, verifyRequestState, type Confirmation } from './confirm';
+import { lean } from './lean-schema';
 import { registerPrompts } from './prompts';
 
 export { BOARD_URL };
 export const SKILLS_DIR = path.join(process.cwd(), 'skills');
 
-const INSTRUCTIONS = `board-ai drives a local information board shown in the user's browser at ${BOARD_URL}.
+/** Every tool createBoardServer registers (a test checks the list), named in the instructions for deferred tool search. */
+export const BOARD_TOOLS = [
+  'board_list',
+  'board_get',
+  'board_changes',
+  'board_snapshot',
+  'board_configure',
+  'board_apply',
+  'board_put_cards',
+  'board_patch_cards',
+  'board_move_cards',
+  'board_remove_cards',
+  'board_clear',
+  'board_delete',
+  'board_history',
+  'board_restore',
+  'board_report',
+  'board_feedback',
+  'board_await_answer',
+] as const;
+type BoardTool = (typeof BOARD_TOOLS)[number];
+
+export const INSTRUCTIONS = `board-ai drives a local information board shown in the user's browser at ${BOARD_URL}.
 Before building a board, load the "board-display" skill (skill://board-display/SKILL.md): it explains the card types, layout rules and local data recipes.
 Typical flow: board_apply (title, sections and every card in one call) → board_patch_cards for live updates (field changes, or ops that append/upsert/remove rows, items, lines...). Every change appears instantly in the browser.
 Write results are compact (version, changed card ids); board_get returns a summary unless you ask for mode "full" or for some cards; board_changes tells what changed since a version you saw. Pass expectedVersion (whole board) or ifUnchangedSince (per card) to refuse writing over changes you have not seen, and "as" with your agent id on shared boards. Every write keeps the previous version: board_history lists them, board_restore puts one back.
-Long tasks: board_report posts your progress to the "agents" section. Ask the user with a prompt card and wait with board_await_answer; board_feedback lists what the user acknowledged.`;
+Long tasks: board_report posts your progress to the "agents" section. Ask the user with a prompt card and wait with board_await_answer; board_feedback lists what the user acknowledged.
+Ids (boards, cards, sections, owners) match ${ID_PATTERN.source}. Destructive calls (prune, board_remove_cards, board_clear, board_delete) may answer that a confirmation is needed: ask the user, then call again with "confirm": true only if they agree.
+If your client defers tool schemas (Claude Code tool search), load every board tool in one lookup: select:${BOARD_TOOLS.map((name) => `mcp__board__${name}`).join(',')}`;
 
 type SkillCatalog = Awaited<ReturnType<typeof loadSkills>>;
 const g = globalThis as typeof globalThis & { __boardSkills?: Promise<SkillCatalog> };
@@ -160,24 +185,24 @@ function liveFeedback(board: BoardT | null, list: FeedbackT[]): LiveAck[] {
 
 // Reads and additive writes default to "main"; destructive tools require the id, so a forgotten
 // parameter can never clear the user's main board.
-const boardParam = Id.default('main').describe('Board id (one JSON file per board). Default "main".');
-const targetBoard = Id.describe('Board id (required: this tool can remove data).');
+const boardParam = Id.default('main').describe('Board id. Default "main".');
+const targetBoard = Id.describe('Board id (required here).');
 const expectedVersion = z
   .number()
   .int()
   .min(0)
   .optional()
-  .describe('Write only if the board is still at this version (from a previous result or board_get); 0 means it must not exist yet. On mismatch nothing is written.');
+  .describe('Write only if the board is still at this version (0: must not exist yet); else nothing is written.');
 const isoTime = z.iso.datetime({ offset: true });
 const ifUnchangedSince = isoTime
   .optional()
-  .describe("Write only if this card was not updated after this time (its updatedAt from board_get). Unlike expectedVersion, other cards' changes do not conflict.");
+  .describe("Write only if this card's updatedAt is not newer than this; other cards' changes do not conflict.");
 const ownerShape = {
-  as: Id.optional().describe(
-    'Your agent id on a shared board. Cards you add without an owner become yours; changing or removing cards owned by someone else is refused, and prune only removes your own cards. Recorded in board_history.',
-  ),
-  force: z.boolean().optional().describe('With "as": change cards owned by someone else anyway. Only when the user asked you to take over.'),
+  as: Id.optional().describe("Your agent id on a shared board: new cards become yours, other owners' cards are refused (prune spares them)."),
+  force: z.boolean().optional().describe('With "as": override the owner check. Only when the user asked you to take over.'),
 };
+/** Consent for destructive calls from clients that cannot ask the user themselves (see confirm.ts). */
+const confirmParam = z.boolean().optional().describe('true only after the user approved this destruction in the conversation.');
 const settingsShape = {
   ...BoardSettings.partial().shape,
   subtitle: BoardSettings.shape.subtitle.unwrap().nullable().optional().describe('null removes the subtitle.'),
@@ -259,6 +284,20 @@ export const AWAIT_MAX_SECONDS = 300;
 /** The result of a destructive call the user declined: an error, so the model does not report it as done. */
 const declined = (what: string) => fail(`The user declined: ${what}. Nothing was changed.`);
 
+/**
+ * Routes every tool schema through lean(): tools/list advertises slim JSON Schemas while the
+ * handlers keep validating with the full zod schemas.
+ */
+function leanTools(server: McpServer) {
+  const register = server.registerTool.bind(server) as (name: string, config: { inputSchema?: z.ZodType; outputSchema?: z.ZodType }, handler: unknown) => unknown;
+  server.registerTool = ((name: string, config: { inputSchema?: z.ZodType; outputSchema?: z.ZodType }, handler: unknown) =>
+    register(
+      name,
+      { ...config, ...(config.inputSchema && { inputSchema: lean(config.inputSchema) }), ...(config.outputSchema && { outputSchema: lean(config.outputSchema) }) },
+      handler,
+    )) as typeof server.registerTool;
+}
+
 export async function createBoardServer(): Promise<McpServer> {
   const server = new McpServer(
     { name: 'board-ai', title: 'Board AI', version: pkg.version },
@@ -266,13 +305,14 @@ export async function createBoardServer(): Promise<McpServer> {
   );
   (await getSkills()).attach(server);
   registerPrompts(server, SKILLS_DIR);
+  leanTools(server);
 
   /** Asks the user before a destructive change when the client supports it; resolves the expectedVersion to write with. */
   async function confirm(
     ctx: ServerContext,
-    request: { tool: string; board: string; version: number; args: unknown; message: string },
+    request: { tool: BoardTool; board: string; version: number; args: { confirm?: boolean }; message: string },
   ): Promise<Confirmation> {
-    return confirmDestructive(server, ctx, request);
+    return confirmDestructive(server, ctx, { ...request, confirmed: request.args.confirm === true });
   }
 
   server.registerTool(
@@ -404,13 +444,14 @@ export async function createBoardServer(): Promise<McpServer> {
         prune: z.boolean().default(false).describe('Remove the cards that are not listed. Default false.'),
         expectedVersion,
         ...ownerShape,
+        confirm: confirmParam,
       }),
       outputSchema: WriteResult,
       annotations: DESTRUCTIVE,
     },
     async (args, ctx) =>
       guard(async () => {
-        const { board, expectedVersion: version, as, force, ...rest } = args;
+        const { board, expectedVersion: version, as, force, confirm: _consent, ...rest } = args;
         const input = { ...rest, cards: cardsOf(CardInput, rest.cards) };
         let expected = version;
         if (input.prune) {
@@ -424,7 +465,7 @@ export async function createBoardServer(): Promise<McpServer> {
               args,
               message: `Remove ${victims.length} card(s) from the board "${current.title}" (${victims.slice(0, 10).join(', ')}${victims.length > 10 ? '…' : ''})?`,
             });
-            if (answer.status === 'ask') return answer.result;
+            if (answer.status === 'ask' || answer.status === 'refused') return answer.result;
             if (answer.status === 'declined') return declined(`pruning ${victims.length} card(s) from "${board}"`);
             if (answer.status === 'confirmed') expected ??= answer.version;
           }
@@ -461,29 +502,13 @@ export async function createBoardServer(): Promise<McpServer> {
   );
 
   server.registerTool(
-    'board_patch_card',
-    {
-      title: 'Update part of a card',
-      description:
-        'Change some fields of one card without resending it: envelope fields (title, subtitle, tone, span, size, section, source...), ' +
-        'a shallow merge into its content (e.g. {"content": {"value": 42}} on a kpi) and/or array ops. ' +
-        PATCH_HELP +
-        ' Use board_patch_cards to update several cards at once.',
-      inputSchema: z.strictObject({ board: boardParam, ...PatchOp.shape, expectedVersion, ...ownerShape }),
-      outputSchema: WriteResult,
-      annotations: PATCH,
-    },
-    async ({ board, expectedVersion: version, as, force, ...patch }) =>
-      guard(async () => written(`Card "${String(patch.card)}" updated on "${board}".`, await patchWith(board, [patch as PatchOpT], version, as, force))),
-  );
-
-  server.registerTool(
     'board_patch_cards',
     {
       title: 'Update several cards',
       description:
         'Apply partial updates to several cards in one atomic write (live dashboards: new values, appended log lines, upserted rows). ' +
-        'Each patch names its card and takes the same fields as board_patch_card, including ifUnchangedSince. ' +
+        'Each patch names its card and changes some of its fields without resending it: envelope fields (title, subtitle, tone, span, size, section, source...), ' +
+        'a shallow merge into its content (e.g. {"content": {"value": 42}} on a kpi) and/or array ops; ifUnchangedSince guards that card. One patch updates one card. ' +
         PATCH_HELP +
         ' If one patch is invalid nothing is written.',
       inputSchema: z.strictObject({ board: boardParam, patches: z.array(PatchOp).min(1).max(50), expectedVersion, ...ownerShape }),
@@ -512,7 +537,7 @@ export async function createBoardServer(): Promise<McpServer> {
     {
       title: 'Remove cards',
       description: `Remove cards by id from a board. Removing more than ${REMOVE_CONFIRM_ABOVE} cards may ask the user to confirm.`,
-      inputSchema: z.strictObject({ board: targetBoard, cards: z.array(Id).min(1), expectedVersion, ...ownerShape }),
+      inputSchema: z.strictObject({ board: targetBoard, cards: z.array(Id).min(1), expectedVersion, ...ownerShape, confirm: confirmParam }),
       outputSchema: WriteResult,
       annotations: DESTRUCTIVE,
     },
@@ -530,7 +555,7 @@ export async function createBoardServer(): Promise<McpServer> {
             args,
             message: `Remove ${present.length} cards from the board "${current.title}"?`,
           });
-          if (answer.status === 'ask') return answer.result;
+          if (answer.status === 'ask' || answer.status === 'refused') return answer.result;
           if (answer.status === 'declined') return declined(`removing ${present.length} card(s) from "${board}"`);
           if (answer.status === 'confirmed') expected ??= answer.version;
         }
@@ -544,7 +569,7 @@ export async function createBoardServer(): Promise<McpServer> {
     {
       title: 'Clear a board',
       description: 'Remove every card of a board (and its sections unless keepSections is true). The board itself and its title stay. The user may be asked to confirm.',
-      inputSchema: z.strictObject({ board: targetBoard, keepSections: z.boolean().default(true), expectedVersion, ...ownerShape }),
+      inputSchema: z.strictObject({ board: targetBoard, keepSections: z.boolean().default(true), expectedVersion, ...ownerShape, confirm: confirmParam }),
       outputSchema: WriteResult,
       annotations: DESTRUCTIVE,
     },
@@ -561,7 +586,7 @@ export async function createBoardServer(): Promise<McpServer> {
             args,
             message: `Remove all ${current.cards.length} card(s) of the board "${current.title}"?`,
           });
-          if (answer.status === 'ask') return answer.result;
+          if (answer.status === 'ask' || answer.status === 'refused') return answer.result;
           if (answer.status === 'declined') return declined(`clearing "${board}"`);
           if (answer.status === 'confirmed') expected ??= answer.version;
         }
@@ -580,6 +605,7 @@ export async function createBoardServer(): Promise<McpServer> {
       inputSchema: z.strictObject({
         board: Id,
         purge: z.boolean().default(false).describe('Also erase every saved version of the board, so nothing can be restored. Default false.'),
+        confirm: confirmParam,
       }),
       outputSchema: z.object({ board: z.string(), deleted: z.boolean(), purged: z.boolean() }),
       annotations: DESTRUCTIVE,
@@ -602,7 +628,7 @@ export async function createBoardServer(): Promise<McpServer> {
             args,
             message: `Delete the board "${current.title}" (${current.cards.length} card(s))${purge ? ' and erase its whole history' : ''}?`,
           });
-          if (answer.status === 'ask') return answer.result;
+          if (answer.status === 'ask' || answer.status === 'refused') return answer.result;
           if (answer.status === 'declined') return declined(`deleting "${board}"`);
           // Checked inside the board lock by deleteBoard: a write queued before the delete fails it.
           if (answer.status === 'confirmed') expected = answer.version;

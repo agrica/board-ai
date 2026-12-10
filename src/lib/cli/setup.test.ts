@@ -4,7 +4,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as cli from '../../../scripts/board.mjs';
 import { RELEASE_URL } from '../../../scripts/lib/invocation.mjs';
-import { bridgeUrl, desktopConfigPath, registeredUrl, resolveClaude, runClaude } from '../../../scripts/lib/setup.mjs';
+import { hookSettings } from '../../../scripts/lib/claude-hook.mjs';
+import { bridgeUrl, claudeSettingsPaths, desktopConfigPath, registeredUrl, resolveClaude, runClaude } from '../../../scripts/lib/setup.mjs';
 
 const MCP_URL = 'http://127.0.0.1:3333/api/mcp';
 // A real binary: setup --check reports a Desktop entry whose node no longer exists.
@@ -50,11 +51,12 @@ const ping = async (_url: string, init: RequestInit) =>
 const down = async () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
 
 function setup(argv: string[], over: cli.RunOptions = {}) {
-  return cli.run(['setup', ...argv], { claude, desktopFile, node: NODE, cli: path.join(dir, 'board.mjs'), env: {}, fetch: ping as never, stdout: (t) => (out += t), stderr: (t) => (out += t), ...over });
+  return cli.run(['setup', ...argv], { claude, desktopFile, claudeSettingsFiles: [], node: NODE, cli: path.join(dir, 'board.mjs'), env: {}, fetch: ping as never, stdout: (t) => (out += t), stderr: (t) => (out += t), ...over });
 }
 
 const failing = async (args: string[]) => (args[1] === 'get' ? { code: 1, stdout: '', stderr: '', missing: false } : { code: 1, stdout: '', stderr: 'denied', missing: false });
 const failingRemove = async (args: string[]) => (args[1] === 'get' ? { code: 0, stdout: `URL: ${MCP_URL}`, stderr: '', missing: false } : { code: 1, stdout: 'nope', stderr: '', missing: false });
+const hook = (extra: object) => ({ type: 'command', command: '"node" "board.mjs" claude-hook --board session', ...extra });
 describe('setup for Claude Code', () => {
   it('registers once, refuses to replace without --force, checks and removes', async () => {
     expect(await setup([])).toBe(0);
@@ -95,6 +97,30 @@ describe('setup for Claude Code', () => {
     expect(await setup(['--check'], { fetch: down as never })).toBe(1);
     expect(out).toContain('Server: no answer');
     expect(out).toContain('"board" is not registered');
+  });
+
+  it('--check flags an outdated claude-hook entry in the Claude Code settings', async () => {
+    registered = MCP_URL;
+    const user = path.join(dir, 'user-settings.json');
+    const project = path.join(dir, 'project-settings.json');
+    await writeFile(user, JSON.stringify({ hooks: { PostToolUse: [{ matcher: 'TodoWrite', hooks: [hook({ timeout: 5 })] }], Stop: [{ hooks: [hook({ timeout: 5 })] }] } }));
+    await writeFile(project, 'not json');
+    const files = [user, project, path.join(dir, 'absent.json')];
+    expect(await setup(['--check'], { claudeSettingsFiles: files })).toBe(1);
+    expect(out).toContain(`Claude Code hook: old claude-hook config in ${user} (runs synchronously (Claude waits for it); does not cover TaskCreate, TaskUpdate, TaskList, TaskGet); replace its entries with the output of: board claude-hook --print-config`);
+
+    await writeFile(user, JSON.stringify(hookSettings({ node: 'node', cli: 'board.mjs' })));
+    out = '';
+    expect(await setup(['--check'], { claudeSettingsFiles: files })).toBe(0);
+    expect(out).toContain(`Claude Code hook: up to date in ${user}`);
+    // No claude-hook entry anywhere: the hook is optional, nothing is said.
+    out = '';
+    expect(await setup(['--check'], { claudeSettingsFiles: [project] })).toBe(0);
+    expect(out).not.toContain('hook');
+  });
+
+  it('looks for the hook in the user, project and local settings', () => {
+    expect(claudeSettingsPaths({ home: '/h', cwd: '/p' }).map((p) => p.replaceAll('\\', '/'))).toEqual(['/h/.claude/settings.json', '/p/.claude/settings.json', '/p/.claude/settings.local.json']);
   });
 
   it('follows BOARD_PUBLIC_URL and reports a missing or failing claude CLI', async () => {

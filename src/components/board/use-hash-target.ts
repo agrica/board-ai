@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ID_PATTERN } from '@/lib/board/schema';
+import { ID_PATTERN } from '@/lib/board/schema-plain';
 
 const PREFIX = '#card-';
 

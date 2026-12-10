@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as z from 'zod';
 import { arrayFields } from '@/lib/board/card-patch';
 import { CARD_TYPES, CardContent, type CardT } from '@/lib/board/schema';
-import { NOT_PROBLEM_ARRAYS, PROBLEM_ARRAYS, cardText, isError, isFiltering, isProblem, isStale, matches, normalize, readFilter, staleAt, writeFilter } from './filter';
+import { NOT_PROBLEM_ARRAYS, PROBLEM_ARRAYS, STATUS_KEYS, cardText, isError, isFiltering, isProblem, isStale, matches, normalize, readFilter, staleAt, writeFilter } from './filter';
 
 const card = (content: unknown, extra: Partial<CardT> = {}): CardT =>
   ({ id: 'c', title: 'Carte', updatedAt: '2026-12-10T08:00:00Z', content, ...extra }) as CardT;
@@ -43,7 +43,7 @@ describe('isProblem', () => {
 
 /**
  * One card per (type, array) the schema lets carry a status on an element, each with a single error element.
- * PROBLEM_ARRAYS is read from the schema, so a card type added with a status-bearing array fails here until
+ * PROBLEM_ARRAYS must equal the map derived from the schema (below), so a card type added with a status-bearing array fails here until
  * it gets a sample, which proves the problem filter (and notifications, tab flags, exports) see it.
  */
 const ERROR_SAMPLES: Record<string, unknown> = {
@@ -71,8 +71,40 @@ const elementShapes = (schema: z.ZodType): Record<string, z.ZodType>[] => {
   return [];
 };
 
+/** Field names an array's elements may hold, unions included (an element schema with no shape, like a record, has none). */
+const elementKeys = (schema: z.ZodType): string[] => elementShapes(schema).flatMap((shape) => Object.keys(shape));
+
+/** PROBLEM_ARRAYS as the schema defines it: per card type, the arrays whose elements carry a STATUS_KEYS field. */
+const derivedProblemArrays = (): Map<string, string[]> =>
+  new Map(
+    CARD_TYPES.map((type) => {
+      const shape = CardContent.options.find((o) => o.shape.type.value === type)!.shape as Record<string, z.ZodType>;
+      const fields = arrayFields(type).filter((field) => {
+        if (NOT_PROBLEM_ARRAYS.has(`${type}.${field}`)) return false;
+        const array = unwrap(shape[field]!);
+        return array instanceof z.ZodArray && elementKeys(array.element as z.ZodType).some((key) => STATUS_KEYS.has(key));
+      });
+      return [type, fields];
+    }),
+  );
+
 describe('problem arrays follow the schema', () => {
   const covered = [...PROBLEM_ARRAYS].flatMap(([type, fields]) => fields.map((field) => `${type}.${field}`));
+
+  it('matches the map derived from the zod schema (update PROBLEM_ARRAYS in filter.ts when this fails)', () => {
+    // filter.ts ships to the browser, so it holds this map statically instead of walking zod at runtime.
+    const derived = derivedProblemArrays();
+    expect(Object.fromEntries([...PROBLEM_ARRAYS].map(([type, fields]) => [type, [...fields].toSorted()]))).toEqual(
+      Object.fromEntries([...derived].map(([type, fields]) => [type, fields.toSorted()])),
+    );
+  });
+
+  it('only names decorative arrays that exist in the schema', () => {
+    for (const key of NOT_PROBLEM_ARRAYS) {
+      const [type, field] = key.split('.') as [string, string];
+      expect(arrayFields(type)).toContain(field);
+    }
+  });
 
   it('reads every card type of the schema', () => {
     expect([...PROBLEM_ARRAYS.keys()].toSorted()).toEqual([...CARD_TYPES].toSorted());

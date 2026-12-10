@@ -247,7 +247,7 @@ export async function restoreBackup({ dir, force, client, sourcesFile, schema, w
 
   const report = [];
   for (const board of backup.boards) {
-    const { text } = await client.callTool('board_apply', { board: board.id, ...applyInput(board), prune: true, ...(force ? {} : { expectedVersion: 0 }) });
+    const { text } = await client.callTool('board_apply', { board: board.id, ...applyInput(board), prune: true, ...(force ? { confirm: true } : { expectedVersion: 0 }) });
     report.push(text.split('\n')[0]);
   }
   if (sourcesAction === 'write' || sourcesAction === 'overwrite') {

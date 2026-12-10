@@ -7,7 +7,7 @@ import { issues } from '@/lib/zod-issues';
 import type { BoardPatch } from '../diff';
 import { staleAcks } from '../acks';
 import { listFeedback, removeFeedback } from '../feedback';
-import { historyExists, latestVersion, recordVersion, type HistoryEntry } from '../history';
+import { historyExists, latestVersion, queueVersion, type HistoryEntry } from '../history';
 import { Board, Id, type BoardT } from '../schema';
 import { currentWorkspace } from '../workspace';
 
@@ -216,12 +216,19 @@ export function savedVersionIfAny(id: string): number {
  * History is a safety net: failing to record a version must not block the write itself.
  * The version saved is raised above the highest saved one (aboveHistory), so a save never replaces
  * a real row; callers that number the next version from it should raise it themselves first.
+ *
+ * The version is captured and numbered now (call it inside the board lock), then compressed and
+ * stored in the background, in order per board: the returned promise, which never rejects, settles
+ * once it is stored. Callers that hand a result back await it after releasing the lock, so the
+ * version is in the history when the write returns; history reads see it even before.
  */
-export function saveVersion(board: BoardT, reason: HistoryEntry['reason'], author?: string) {
+export function saveVersion(board: BoardT, reason: HistoryEntry['reason'], author?: string): Promise<void> {
+  const failed = (error: unknown) => console.error(`[board] could not save history of ${board.id}:`, (error as Error).message);
   try {
-    recordVersion(aboveHistory(board), reason, author);
+    return queueVersion(aboveHistory(board), reason, author).catch(failed);
   } catch (error) {
-    console.error(`[board] could not save history of ${board.id}:`, (error as Error).message);
+    failed(error);
+    return Promise.resolve();
   }
 }
 

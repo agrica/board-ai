@@ -15,8 +15,9 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { type BoardT, type CardT, ID_PATTERN } from '@/lib/board/schema';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { BoardT, CardT, SectionT } from '@/lib/board/schema';
+import { ID_PATTERN } from '@/lib/board/schema-plain';
 import { formatSince as formatSinceIn } from '@/lib/i18n/format';
 import type { Locale } from '@/lib/i18n/messages';
 import { useLocale, useMessages } from '@/lib/i18n/react';
@@ -49,7 +50,9 @@ export function scaledSpan(span: number, boardColumns: number, cols: number): nu
 
 type Width = 'wide' | 'medium' | 'narrow';
 
-function CardGrid({ cards, columns, width, flatten = false }: { cards: CardT[]; columns: number; width: Width; flatten?: boolean }) {
+// Memoized: a live patch keeps the other cards' objects (see applyPatch) and each section's array (see
+// useSectionedCards), so only the grid holding a changed card re-renders.
+const CardGrid = memo(function CardGrid({ cards, columns, width, flatten = false }: { cards: CardT[]; columns: number; width: Width; flatten?: boolean }) {
   const cols = width === 'narrow' ? 1 : width === 'medium' ? Math.min(MEDIUM_COLUMNS, columns) : columns;
   const blocks = useMemo(() => toBlocks(cards, flatten), [cards, flatten]);
   return (
@@ -68,9 +71,78 @@ function CardGrid({ cards, columns, width, flatten = false }: { cards: CardT[]; 
       )}
     </Grid>
   );
-}
+});
+
+/** One board section: memoized, so a patch to another section's cards skips it entirely. */
+const Section = memo(function Section({
+  section,
+  cards,
+  columns,
+  width,
+  isEmbed,
+  emptyLabel,
+}: {
+  section: SectionT;
+  cards: CardT[];
+  columns: number;
+  width: Width;
+  isEmbed: boolean;
+  emptyLabel: string;
+}) {
+  return (
+    <VStack gap={isEmbed ? 2 : 4}>
+      <VStack gap={1}>
+        <Heading level={2}>{section.title}</Heading>
+        {section.description && !isEmbed ? <Text color="secondary">{section.description}</Text> : null}
+      </VStack>
+      {cards.length > 0 ? (
+        <CardGrid cards={cards} columns={columns} width={width} />
+      ) : (
+        <Text type="supporting" color="secondary">
+          {emptyLabel}
+        </Text>
+      )}
+    </VStack>
+  );
+});
 
 const EMPTY: CardT[] = [];
+
+const sameList = (a: CardT[], b: CardT[]) => a.length === b.length && a.every((card, i) => card === b[i]);
+
+/**
+ * The last card list built for each first card. A list holding the very same card objects as before (applyPatch
+ * keeps unchanged cards) is answered with the earlier array, so memoized sections and grids skip rendering. Lists
+ * of the same immutable cards are interchangeable, so sharing this cache between boards is harmless.
+ */
+const listCache = new WeakMap<CardT, CardT[]>();
+
+function stableList(list: CardT[]): CardT[] {
+  const first = list[0];
+  if (!first) return EMPTY;
+  const known = listCache.get(first);
+  if (known && sameList(known, list)) return known;
+  listCache.set(first, list);
+  return list;
+}
+
+/** Splits the shown cards into loose ones and one list per section, in a single pass, keeping unchanged lists. */
+export function useSectionedCards(shown: CardT[]): { loose: CardT[]; bySection: Map<string, CardT[]> } {
+  return useMemo(() => {
+    const sectioned = new Map<string, CardT[]>();
+    const unsectioned: CardT[] = [];
+    for (const card of shown) {
+      if (!card.section) unsectioned.push(card);
+      else {
+        const list = sectioned.get(card.section);
+        if (list) list.push(card);
+        else sectioned.set(card.section, [card]);
+      }
+    }
+    for (const [section, list] of sectioned) sectioned.set(section, stableList(list));
+    return { loose: stableList(unsectioned), bySection: sectioned };
+  }, [shown]);
+}
 
 /**
  * Query parameters the page passes through: wall mode, rotation, filters, the board this one was opened from,
@@ -98,11 +170,23 @@ export type BoardViewParams = {
  */
 export function useStaleClock(cards: CardT[]): number | undefined {
   const [now, setNow] = useState<number>();
+  // The time last published: a push that turns no card stale keeps it, so the board renders once per push, not twice
+  // (a new time would also change the board context and re-render every card).
+  const published = useRef<number | undefined>(undefined);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = () => {
       const t = Date.now();
-      setNow(t);
+      const last = published.current;
+      // Staleness reads "now > staleAt": judging against t instead of last changes nothing unless some staleAt
+      // falls in [last, t). (Timers fire only once a card turns stale, so a timer tick always publishes.)
+      if (last === undefined || cards.some((card) => {
+        const at = staleAt(card);
+        return at !== undefined && at >= last && at < t;
+      })) {
+        published.current = t;
+        setNow(t);
+      }
       const next = Math.min(...cards.map(staleAt).filter((at): at is number => at !== undefined && at >= t));
       if (Number.isFinite(next)) timer = setTimeout(tick, Math.min(next - t + 50, MAX_TIMER_MS));
     };
@@ -227,15 +311,7 @@ export function BoardView({
 
   const columns = board?.columns ?? 12;
   // One pass over the cards per board push, instead of one filter per section on every render.
-  const { loose, bySection } = useMemo(() => {
-    const sectioned = new Map<string, CardT[]>();
-    const unsectioned: CardT[] = [];
-    for (const card of shown) {
-      if (!card.section) unsectioned.push(card);
-      else sectioned.set(card.section, [...(sectioned.get(card.section) ?? []), card]);
-    }
-    return { loose: unsectioned, bySection: sectioned };
-  }, [shown]);
+  const { loose, bySection } = useSectionedCards(shown);
 
   const isOffline = useAfter((live === 'offline' || live === 'closed') && offlineSince !== undefined, OFFLINE_BANNER_MS);
 
@@ -424,21 +500,7 @@ export function BoardView({
             const cards = bySection.get(section.id) ?? EMPTY;
             // A filter (or an embed's card list) that leaves a section empty hides it: its heading alone would only add noise.
             if ((filtering || embedCards) && cards.length === 0) return null;
-            return (
-              <VStack key={section.id} gap={isEmbed ? 2 : 4}>
-                <VStack gap={1}>
-                  <Heading level={2}>{section.title}</Heading>
-                  {section.description && !isEmbed ? <Text color="secondary">{section.description}</Text> : null}
-                </VStack>
-                {cards.length > 0 ? (
-                  <CardGrid cards={cards} columns={columns} width={width} />
-                ) : (
-                  <Text type="supporting" color="secondary">
-                    {t.sectionEmpty}
-                  </Text>
-                )}
-              </VStack>
-            );
+            return <Section key={section.id} section={section} cards={cards} columns={columns} width={width} isEmbed={isEmbed} emptyLabel={t.sectionEmpty} />;
           })}
         </VStack>
       </AppShell>

@@ -5,6 +5,7 @@ import {
   CLIENT_CAPABILITIES_META_KEY,
   createRequestStateCodec,
   inputRequired,
+  type CallToolResult,
   type ClientCapabilities,
   type InputRequiredResult,
   type McpServer,
@@ -16,8 +17,9 @@ import { currentWorkspace } from '@/lib/board/workspace';
 /**
  * Confirmation of destructive calls through multi-round-trip elicitation (MCP 2026-07-28): the tool
  * returns input_required with a yes/no form and a signed requestState; the client asks the user and
- * calls again with the answer. Clients that do not declare elicitation never see this: the call runs
- * as before, guarded by the model's own judgment and the tool descriptions.
+ * calls again with the answer. Clients that do not declare elicitation get an error instead: the call runs
+ * only once the model passes confirm: true, which the refusal tells it to do after asking the user in the
+ * conversation (Claude Code, on the stateless 2025-11-25 protocol, never tells the server it can elicit).
  *
  * requestState comes back through the client, so it is HMAC-signed (key generated per process, kept
  * across dev hot reloads), expires after ten minutes, and names the tool, the workspace, the board, the exact
@@ -73,8 +75,10 @@ export function canElicit(server: McpServer, ctx: ServerContext): boolean {
 }
 
 export type Confirmation =
-  /** No elicitation support: run as before. */
+  /** No elicitation support, and the model passed confirm: true after asking the user: run. */
   | { status: 'skip' }
+  /** No elicitation support and no confirm: true: an error telling the model to ask the user first. */
+  | { status: 'refused'; result: CallToolResult & { isError: true } }
   /** The user said yes for this board version: write with expectedVersion = version. */
   | { status: 'confirmed'; version: number }
   | { status: 'declined' }
@@ -88,6 +92,23 @@ export interface ConfirmRequest {
   args: unknown;
   /** The question shown to the user. */
   message: string;
+  /** The call carried confirm: true (only read when the client cannot elicit). */
+  confirmed?: boolean;
+}
+
+/** What a client that cannot elicit gets without confirm: true: what would be destroyed, and how to go ahead. */
+export function needsConfirmation(request: Pick<ConfirmRequest, 'tool' | 'message'>): CallToolResult & { isError: true } {
+  return {
+    content: [
+      {
+        type: 'text',
+        text:
+          `Confirmation needed, nothing was changed: ${request.message} Ask the user in the conversation; only if they agree, ` +
+          `call ${request.tool} again with the same arguments plus "confirm": true.`,
+      },
+    ],
+    isError: true,
+  };
 }
 
 const workspaceName = () => currentWorkspace()?.name ?? '';
@@ -105,7 +126,7 @@ async function ask(request: ConfirmRequest, ctx: ServerContext, message = reques
 
 /** Asks for (or reads back) the user's confirmation of a destructive call. */
 export async function confirmDestructive(server: McpServer, ctx: ServerContext, request: ConfirmRequest): Promise<Confirmation> {
-  if (!canElicit(server, ctx)) return { status: 'skip' };
+  if (!canElicit(server, ctx)) return request.confirmed === true ? { status: 'skip' } : { status: 'refused', result: needsConfirmation(request) };
   // Already verified by verifyRequestState before the handler runs; undefined on the first round.
   const state = ctx.mcpReq.requestState<ConfirmState>();
   if (!state || typeof state !== 'object') return ask(request, ctx);

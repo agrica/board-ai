@@ -19,7 +19,7 @@ type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 const SOURCE_KEYS = new Set(['system', 'files', 'roots', 'http', 'backup']);
 /** board_apply / board_configure arguments that are not board settings. */
-const CALL_ONLY = ['board', 'prune', 'expectedVersion', 'as', 'force'];
+const CALL_ONLY = ['board', 'prune', 'expectedVersion', 'as', 'force', 'confirm'];
 
 export function jsonBlocks(markdown: string): string[] {
   return [...markdown.matchAll(/```json\r?\n([\s\S]*?)```/g)].map((m) => m[1]!.trim());

@@ -12,14 +12,13 @@ The board-ai server shows boards in the user's browser; write results carry each
 | tool | use it to |
 |---|---|
 | `board_apply` | **Default to create or rebuild a board**: title, subtitle, sections, `present` and every card in one atomic call. Listed cards come first in that order; unlisted cards stay after them unless `prune: true` (opt-in) removes them. Board id required. |
-| `board_patch_cards` | **Default for live updates**: several cards in one write. Envelope fields, a shallow `content` merge, and `ops` to edit arrays in place. One invalid patch writes nothing. |
-| `board_patch_card` | Same as above for one card. |
+| `board_patch_cards` | **Default for live updates**: one or several cards in one write (one patch per card). Envelope fields, a shallow `content` merge, and `ops` to edit arrays in place. One invalid patch writes nothing. |
 | `board_put_cards` | Add or replace up to 50 whole cards by id, keeping their position. |
 | `board_get` | Read a board. `summary` (default) lists cards without content; `cards: [...]` for some full cards, `mode: "full"`, `owner` for one owner's cards. |
 | `board_changes` | What changed since a version you saw (`since`): settings, cards added, modified (with the changed fields), removed. Cheaper than `board_get` when you come back. |
 | `board_snapshot` | The board as compact Markdown (`section`, `onlyIssues`), to quote or summarize it. |
 | `board_configure` | Change settings only (title, subtitle, columns, sections, `present`). |
-| `board_move_cards`, `board_remove_cards`, `board_clear`, `board_delete` | Reorder, remove, empty, delete. Destructive ones need the board id and may ask the user to confirm. `board_delete` with `purge: true` also erases the saved versions (only when the user asks). |
+| `board_move_cards`, `board_remove_cards`, `board_clear`, `board_delete` | Reorder, remove, empty, delete. Destructive ones need the board id and may need the user's confirmation: a form when the client can show one, otherwise an error that names what would go; then ask the user and call again with `confirm: true` only if they agree. `board_delete` with `purge: true` also erases the saved versions (only when the user asks). |
 | `board_history` / `board_restore` | List saved versions (`limit`, default 20; `reason` and `author` per version); put one back (also after a delete). A restore is itself undoable. |
 | `board_report` | Post an agent's progress on a long task in one call (`agent`, `state` running/done/failed/blocked, `message`, `step`/`total`, `links`), into the `agents` section. No read needed. |
 | `board_feedback` | What the user did on the page: acknowledged cards or items, answered prompts (`since` ISO time). |
@@ -137,7 +136,7 @@ The server rejects a call that breaks one, with an error saying which.
 - A card's `section` must exist: declare it in the same `board_apply` or with `board_configure`. Giving `sections` replaces the whole list. `present.section` must exist too.
 - A `content` merge replaces arrays: use `ops` to change one element; resend a whole array only to replace it.
 - Unknown fields are rejected, not ignored (the error names them). The card type cannot be changed by a patch.
-- `board_apply` without `prune` keeps unlisted cards; with `prune` it deletes them. Do not prune, clear or delete a board the user did not ask you to rebuild. A declined confirmation is an error: report it, do not retry.
+- `board_apply` without `prune` keeps unlisted cards; with `prune` it deletes them. Do not prune, clear or delete a board the user did not ask you to rebuild. A declined confirmation is an error: report it, do not retry. Never pass `confirm: true` without the user's yes for that exact call.
 - Chart `data` rows hold `x` and every series key; a `pie` takes one series, no annotations. Table numbers stay numbers; `percent` expects 0.42 for 42 %.
 - LaTeX in JSON: escape every backslash (`"\\frac{a}{b}"`). In markdown, math needs `$…$`; a literal dollar is `\\$` in JSON. A KaTeX error does not fail the call: look at the card.
 - `gauge` thresholds are strictly ascending; `min` < `max` (defaults 0 and 100).

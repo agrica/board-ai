@@ -118,7 +118,11 @@ export function requireBoard(id: string, board: BoardT | null): BoardT {
 /** Applies one change to a board. A change the schema rejects writes nothing. */
 export async function mutate(id: string, change: Change, opts: WriteOptions = {}, kind: 'change' | 'restore' = 'change'): Promise<BoardT> {
   checkId(id);
-  return serialized(id, async () => {
+  // The replaced version is queued for the history inside the lock (that fixes its number and its
+  // place in the board's save order) but compressed and stored outside it: the next write on the
+  // board does not wait for it. The caller still does, so board_history lists it once this returns.
+  let saving: Promise<void> | undefined;
+  const written = await serialized(id, async () => {
     let current = await loadForWrite(id, kind);
     const version = current?.version ?? 0;
     if (opts.expectedVersion !== undefined && opts.expectedVersion !== version) {
@@ -145,7 +149,7 @@ export async function mutate(id: string, change: Change, opts: WriteOptions = {}
       changes.set(cached, { patch: { ...patch, version: cached.version }, warnings });
       return cached;
     }
-    if (current && opts.history !== false) saveVersion(current, opts.reason ?? 'write', opts.author ?? opts.as);
+    if (current && opts.history !== false) saving = saveVersion(current, opts.reason ?? 'write', opts.author ?? opts.as);
     // The parsed copy, not `next`: it carries the schema's view of the board, nothing more.
     await ensureDir();
     await writeBoardFile(check.data);
@@ -155,4 +159,6 @@ export async function mutate(id: string, change: Change, opts: WriteOptions = {}
     emit(id, check.data, current && kind === 'change' && current.version === version ? patch : undefined);
     return check.data;
   });
+  await saving;
+  return written;
 }

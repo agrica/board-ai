@@ -2,14 +2,15 @@ import * as z from 'zod';
 // With its extension: the CLI's restore check imports this file under plain Node (type stripping), which resolves no
 // extensionless path. Keep every relative import of this file in that form.
 import { CHART_KINDS, chartTree, hasValueAxes, isCartesian, isSingleSeries, sankeyGraph } from './chart-shapes.ts';
+import { checkPromptAnswer, figureBounds, ID_PATTERN, ID_SOURCE, isoTime } from './schema-plain.ts';
+
+// Zod-free constants and helpers live in schema-plain.ts so client components import them without zod.
+export { BOARD_LINK, CARD_LINK, checkPromptAnswer, figureBounds, GEO_REGIONS, ID_PATTERN, isoTime, PROMPT_TEXT_MAX } from './schema-plain.ts';
 
 // The board page imports this module too, and its CSP has no 'unsafe-eval': without this, zod probes
 // new Function() at first parse and the browser logs a blocked-eval report. The JIT only speeds up big objects.
 z.config({ jitless: true });
 
-/** Board and card ids: lowercase slugs, safe as file names and URL segments. */
-/** Exported so the skill's documented rule can be checked against it. */
-export const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const Id = z
   .string()
   .regex(ID_PATTERN, 'Use 1-64 lowercase letters, digits, "-" or "_", starting with a letter or digit.');
@@ -20,10 +21,6 @@ const Cell = z.union([z.string().max(2000), z.number(), z.boolean(), z.null()]);
 // Strict objects: a misspelled or invented field comes back to the model as an error naming it,
 // instead of being dropped while the call reports success.
 const obj = z.strictObject;
-const ID_SOURCE = '[a-z0-9][a-z0-9_-]{0,63}';
-/** Links between cards and boards, written by id so they survive a rename of the page URL scheme. */
-export const CARD_LINK = new RegExp(`^card:(${ID_SOURCE})$`);
-export const BOARD_LINK = new RegExp(`^board:(${ID_SOURCE})(?:#(${ID_SOURCE}))?$`);
 // One regex rather than a refine, so the tool's JSON Schema still carries the pattern; the scheme is matched
 // case-insensitively by hand because the ids after card: and board: must stay lowercase.
 const Href = z
@@ -295,7 +292,7 @@ export const LogContent = obj({
       }),
     )
     .max(2000)
-    .describe('Oldest first. Append with board_patch_cards (or board_patch_card) ops and keep the last N lines.'),
+    .describe('Oldest first. Append with board_patch_cards ops and keep the last N lines.'),
   follow: z.boolean().optional().describe('Keep the view scrolled to the newest line unless the user scrolled up.'),
 });
 
@@ -353,21 +350,6 @@ const FigureShape = z.discriminatedUnion('kind', [
     label: Label,
   }),
 ]);
-
-/** Map frames for view.geo.region, in degrees [lon, lat]; the world one leaves out Antarctica. */
-export const GEO_REGIONS = {
-  world: { xMin: -180, xMax: 180, yMin: -58, yMax: 84 },
-  europe: { xMin: -25, xMax: 45, yMin: 34, yMax: 72 },
-} as const;
-
-type FigureViewInput = { xMin?: number; xMax?: number; yMin?: number; yMax?: number; geo?: { region?: keyof typeof GEO_REGIONS } };
-
-/** The frame a figure draws: its own bounds, or for a map without bounds the frame of its region. */
-export function figureBounds(view: FigureViewInput): { xMin: number; xMax: number; yMin: number; yMax: number } {
-  const { xMin, xMax, yMin, yMax } = view;
-  if (xMin !== undefined && xMax !== undefined && yMin !== undefined && yMax !== undefined) return { xMin, xMax, yMin, yMax };
-  return GEO_REGIONS[view.geo?.region ?? 'world'];
-}
 
 export const FigureContent = obj({
   type: z.literal('figure'),
@@ -469,13 +451,6 @@ export const TimelineContent = obj({
   });
 });
 
-/** Milliseconds of an ISO date or date-time, or null for free text such as "J-3". */
-export function isoTime(value: string): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(value)) return null;
-  const t = Date.parse(value);
-  return Number.isNaN(t) ? null : t;
-}
-
 const PROMPT_FIELD_KINDS = ['choice', 'checkbox', 'text', 'number'] as const;
 const PromptField = obj({
   id: Id,
@@ -487,60 +462,11 @@ const PromptField = obj({
   max: z.number().optional().describe('number: largest value; text: longest length (default 2000).'),
   required: z.boolean().optional().describe('The form cannot be sent without it; a required checkbox must be checked.'),
 });
-type PromptFieldT = z.infer<typeof PromptField>;
+// checkPromptAnswer (schema-plain.ts) takes PromptFieldShape: the superRefine below passes it these fields, so a
+// PromptField that drifts from that shape fails typechecking.
 const AnswerValue = z.union([z.string().max(2000), z.number(), z.boolean(), z.array(z.string().max(200)).max(20)]);
 export const PromptAnswerValues = z.record(Id, AnswerValue);
 export type PromptAnswerValuesT = z.infer<typeof PromptAnswerValues>;
-export const PROMPT_TEXT_MAX = 2000;
-
-/**
- * Checks answer values against a prompt's fields and returns one readable message per problem (empty when valid).
- * Shared by the answer route and the form, so the browser refuses exactly what the server would.
- */
-export function checkPromptAnswer(fields: readonly PromptFieldT[], values: Record<string, unknown>): string[] {
-  const errors: string[] = [];
-  const known = new Set(fields.map((f) => f.id));
-  for (const key of Object.keys(values)) if (!known.has(key)) errors.push(`Unknown field "${key}".`);
-  for (const field of fields) {
-    const v = values[field.id];
-    const empty = v === undefined || v === '' || (Array.isArray(v) && v.length === 0) || (field.kind === 'checkbox' && v === false);
-    if (empty) {
-      if (field.required) errors.push(`"${field.label}" is required.`);
-      if (v === undefined || v === '' || v === false) continue;
-    }
-    switch (field.kind) {
-      case 'checkbox':
-        if (typeof v !== 'boolean') errors.push(`"${field.label}" takes true or false.`);
-        break;
-      case 'number':
-        if (typeof v !== 'number' || !Number.isFinite(v)) errors.push(`"${field.label}" takes a number.`);
-        else if ((field.min !== undefined && v < field.min) || (field.max !== undefined && v > field.max)) {
-          errors.push(`"${field.label}" must be between ${field.min ?? '-∞'} and ${field.max ?? '∞'} (got ${v}).`);
-        }
-        break;
-      case 'text': {
-        if (typeof v !== 'string') {
-          errors.push(`"${field.label}" takes text.`);
-          break;
-        }
-        const max = Math.min(field.max ?? PROMPT_TEXT_MAX, PROMPT_TEXT_MAX);
-        if (v.length > max || (field.min !== undefined && v.length < field.min)) {
-          errors.push(`"${field.label}" must be ${field.min ?? 0} to ${max} characters long (got ${v.length}).`);
-        }
-        break;
-      }
-      case 'choice': {
-        const picked = Array.isArray(v) ? v : [v];
-        if (Array.isArray(v) && !field.multiple) errors.push(`"${field.label}" takes a single option.`);
-        for (const p of picked) {
-          if (typeof p !== 'string' || !field.options?.includes(p)) errors.push(`"${String(p)}" is not an option of "${field.label}" (options: ${field.options?.join(', ')}).`);
-        }
-        break;
-      }
-    }
-  }
-  return errors;
-}
 
 export const PromptContent = obj({
   type: z.literal('prompt'),

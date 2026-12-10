@@ -3,6 +3,7 @@ import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ID_PATTERN as Id } from '@/lib/board/schema';
 import { freshStore } from '@/test/fresh-store';
+import { BOARD_TOOLS } from './server';
 
 const MCP_URL = 'http://127.0.0.1:3333/api/mcp';
 
@@ -63,7 +64,6 @@ describe('MCP endpoint', () => {
       'board_history',
       'board_list',
       'board_move_cards',
-      'board_patch_card',
       'board_patch_cards',
       'board_put_cards',
       'board_remove_cards',
@@ -76,7 +76,6 @@ describe('MCP endpoint', () => {
     expect(byName.board_put_cards?.annotations?.destructiveHint).toBe(true);
     expect(byName.board_put_cards?.annotations?.idempotentHint).toBe(true);
     // append/prepend ops add again when a call is retried.
-    expect(byName.board_patch_card?.annotations?.idempotentHint).toBe(false);
     expect(byName.board_patch_cards?.annotations?.idempotentHint).toBe(false);
     expect(byName.board_move_cards?.annotations?.destructiveHint).toBe(false);
     expect(byName.board_apply?.annotations?.destructiveHint).toBe(true);
@@ -84,6 +83,12 @@ describe('MCP endpoint', () => {
     // Every write tool declares its typed result.
     expect(tools.filter((t) => !t.annotations?.readOnlyHint && !t.outputSchema).map((t) => t.name)).toEqual([]);
     expect(byName.board_apply?.inputSchema.required).toContain('board');
+    // The instructions name every tool for deferred tool search, and the id rule the schemas no longer repeat.
+    expect(Object.keys(byName).toSorted()).toEqual([...BOARD_TOOLS].toSorted());
+    const instructions = client.getInstructions() ?? '';
+    expect(instructions).toContain('select:' + BOARD_TOOLS.map((n) => 'mcp__board__' + n).join(','));
+    expect(instructions).toContain(Id.source);
+    expect((await call('board_get', { board: 'Bad Id' })).isError).toBe(true);
   });
 
   it('serves the board-display skill with verified files', async () => {
@@ -130,11 +135,11 @@ describe('board tools', () => {
 
   it('patches a card and reports a patch that breaks its schema', async () => {
     await call('board_put_cards', { board: 'demo', cards: [{ id: 'k', title: 'K', content: { type: 'kpi', value: 1 } }] });
-    const ok = await call('board_patch_card', { board: 'demo', card: 'k', content: { value: 2 }, tone: 'success' });
+    const ok = await call('board_patch_cards', { board: 'demo', patches: [{ card: 'k', content: { value: 2 }, tone: 'success' }] });
     expect(ok.isError).toBeFalsy();
     expect((await ctx.store.getBoard('demo'))?.cards[0]).toMatchObject({ tone: 'success', content: { value: 2 } });
 
-    const bad = await call('board_patch_card', { board: 'demo', card: 'k', content: { value: { nested: true } } });
+    const bad = await call('board_patch_cards', { board: 'demo', patches: [{ card: 'k', content: { value: { nested: true } } }] });
     expect(bad.isError).toBe(true);
     expect(text(bad)).toContain('Card "k" (kpi): value');
     expect((await ctx.store.getBoard('demo'))?.cards[0]).toMatchObject({ content: { value: 2 } });
@@ -162,7 +167,7 @@ describe('board tools', () => {
 
   it('clears optional card fields with null', async () => {
     await call('board_put_cards', { board: 'demo', cards: [{ id: 'k', title: 'K', subtitle: 'old', tone: 'error', content: { type: 'kpi', value: 1, unit: '%' } }] });
-    const result = await call('board_patch_card', { board: 'demo', card: 'k', subtitle: null, tone: null, content: { unit: null } });
+    const result = await call('board_patch_cards', { board: 'demo', patches: [{ card: 'k', subtitle: null, tone: null, content: { unit: null } }] });
     expect(result.isError).toBeFalsy();
     const card = (await ctx.store.getBoard('demo'))?.cards[0];
     expect(card?.subtitle).toBeUndefined();
@@ -178,9 +183,10 @@ describe('board tools', () => {
     await call('board_move_cards', { board: 'demo', order: ['c'] });
     expect((await ctx.store.getBoard('demo'))?.cards.map((c) => c.id)).toEqual(['c', 'a', 'b']);
     expect(text(await call('board_remove_cards', { board: 'demo', cards: ['a', 'zz'] }))).toContain('Not found: zz');
-    await call('board_clear', { board: 'demo' });
+    // This client cannot elicit: clear and delete need confirm: true.
+    await call('board_clear', { board: 'demo', confirm: true });
     expect((await ctx.store.getBoard('demo'))?.cards).toHaveLength(0);
-    expect(text(await call('board_delete', { board: 'demo' }))).toContain('deleted');
+    expect(text(await call('board_delete', { board: 'demo', confirm: true }))).toContain('deleted');
     expect(await ctx.store.getBoard('demo')).toBeNull();
   });
 
@@ -235,7 +241,7 @@ describe('board_apply', () => {
     const kept = await callS('board_apply', { board: 'demo', cards: [md('c')] });
     expect(kept.structuredContent).toMatchObject({ version: 2, changed: ['c'], cardCount: 3 });
     expect((await ctx.store.getBoard('demo'))?.cards.map((c) => c.id)).toEqual(['c', 'a', 'b']);
-    const pruned = await callS('board_apply', { board: 'demo', cards: [md('c')], prune: true, sections: [] });
+    const pruned = await callS('board_apply', { board: 'demo', cards: [md('c')], prune: true, sections: [], confirm: true });
     expect(pruned.structuredContent).toMatchObject({ version: 3, changed: [], removed: ['a', 'b'], cardCount: 1 });
     expect((await call('board_apply', { cards: [] })).isError).toBe(true);
   });
@@ -247,7 +253,7 @@ describe('expectedVersion', () => {
     const stale = await call('board_put_cards', { board: 'demo', cards: [md('b')], expectedVersion: 0 });
     expect(stale.isError).toBe(true);
     expect(text(stale)).toBe('Board "demo" changed (version 1, you expected 0); read it again with board_get.');
-    expect((await call('board_patch_card', { board: 'demo', card: 'a', title: 'A', expectedVersion: 1 })).isError).toBeFalsy();
+    expect((await call('board_patch_cards', { board: 'demo', patches: [{ card: 'a', title: 'A' }], expectedVersion: 1 })).isError).toBeFalsy();
     expect((await ctx.store.getBoard('demo'))?.cards.map((c) => c.id)).toEqual(['a']);
   });
 });
@@ -274,14 +280,14 @@ describe('board_patch_cards', () => {
     expect(board?.cards[1]).toMatchObject({ tone: 'success', content: { items: [{ label: 'a', meta: 'done' }, { label: 'b' }] } });
   });
 
-  it('accepts ops on the single-card form and explains a bad path', async () => {
+  it('explains a bad op path and rejects unknown fields', async () => {
     await call('board_put_cards', { board: 'demo', cards: [{ id: 'k', title: 'K', content: { type: 'kpi', value: 1 } }] });
-    const ok = await call('board_patch_card', { board: 'demo', card: 'k', ops: [{ op: 'append', path: 'sparkline', values: [5] }] });
+    const ok = await call('board_patch_cards', { board: 'demo', patches: [{ card: 'k', ops: [{ op: 'append', path: 'sparkline', values: [5] }] }] });
     expect(ok.isError).toBeFalsy();
-    const bad = await call('board_patch_card', { board: 'demo', card: 'k', ops: [{ op: 'append', path: 'rows', values: [1] }] });
+    const bad = await call('board_patch_cards', { board: 'demo', patches: [{ card: 'k', ops: [{ op: 'append', path: 'rows', values: [1] }] }] });
     expect(bad.isError).toBe(true);
     expect(text(bad)).toContain('"rows" is not an array field of a kpi card (array fields: sparkline)');
-    const typo = await call('board_patch_card', { board: 'demo', card: 'k', colour: 'red' });
+    const typo = await call('board_patch_cards', { board: 'demo', patches: [{ card: 'k', colour: 'red' }] });
     expect(typo.isError).toBe(true);
   });
 });
@@ -301,7 +307,7 @@ describe('board_history and board_restore', () => {
 
   it('keeps a deleted board restorable', async () => {
     await call('board_put_cards', { board: 'demo', cards: [md('a')] });
-    const deleted = await callS('board_delete', { board: 'demo' });
+    const deleted = await callS('board_delete', { board: 'demo', confirm: true });
     expect(deleted.structuredContent).toEqual({ board: 'demo', deleted: true, purged: false });
     expect((await callS('board_delete', { board: 'demo' })).structuredContent).toEqual({ board: 'demo', deleted: false, purged: false });
     await call('board_restore', { board: 'demo', version: 1 });
@@ -311,7 +317,7 @@ describe('board_history and board_restore', () => {
   it('erases the history of a deleted board when asked to purge', async () => {
     await call('board_put_cards', { board: 'demo', cards: [md('a', 'token')] });
     await call('board_put_cards', { board: 'demo', cards: [md('a', 'clean')] });
-    const deleted = await callS('board_delete', { board: 'demo', purge: true });
+    const deleted = await callS('board_delete', { board: 'demo', purge: true, confirm: true });
     expect(deleted.structuredContent).toEqual({ board: 'demo', deleted: true, purged: true });
     expect(text(deleted)).toContain('history was erased');
     expect(text(await call('board_history', { board: 'demo' }))).toContain('No saved version');

@@ -2,7 +2,8 @@ import 'server-only';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
-import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib';
+import { promisify } from 'node:util';
+import { brotliCompress, brotliCompressSync, brotliDecompressSync, constants, type BrotliOptions } from 'node:zlib';
 import type { BoardT } from './schema';
 import { workspaceKey } from './workspace';
 
@@ -17,6 +18,14 @@ import { workspaceKey } from './workspace';
  * migration on open rewrites them. Disk use is bounded three ways: HISTORY_LIMIT versions per
  * board, BOARD_HISTORY_MAX_MB for the whole file (oldest versions go first), and every version
  * of a deleted board is forgotten DELETED_RETENTION_DAYS after its delete.
+ *
+ * Writes are cheap: in WAL mode the connection runs with synchronous=NORMAL (an app crash loses
+ * nothing; only a power cut can drop the last few commits, acceptable for a safety net) and each
+ * save is one transaction. The store queues saves (queueVersion) instead of recording them inline:
+ * compression runs on the libuv thread pool, outside the board's write lock, and saves of one board
+ * are stored in the order they were queued. Every read of a board's history (list, read, stats)
+ * first stores that board's pending saves synchronously, so a queued version is visible to any
+ * reader as soon as it is queued; latestVersion counts pending versions too, so none is reused.
  */
 
 export const HISTORY_LIMIT = 100;
@@ -54,7 +63,7 @@ export interface HistoryStats {
 
 // Bumped whenever the statements or the state shape change: a dev hot reload then reopens the
 // connection instead of reusing one prepared by the previous module version.
-const REVISION = 3;
+const REVISION = 4;
 
 interface HistoryState {
   revision: number;
@@ -66,6 +75,10 @@ interface HistoryState {
   /** Highest saved version per board, so every write does not need a MAX() query. */
   latest: Map<string, number>;
   writes: number;
+  /** Queued saves not stored yet, oldest first (see queueVersion). */
+  pending: PendingSave[];
+  /** Tail of the save queue of each board key, so saves of one board are stored in order. */
+  chains: Map<string, Promise<void>>;
   stmt: {
     insert: StatementSync;
     sizeOf: StatementSync;
@@ -78,6 +91,20 @@ interface HistoryState {
     expire: StatementSync;
     total: StatementSync;
   };
+}
+
+/** A version captured at write time, waiting to be compressed and stored. */
+interface PendingSave {
+  key: string;
+  version: number;
+  savedAt: string;
+  reason: HistoryEntry['reason'];
+  title: string;
+  cardCount: number;
+  json: string;
+  author: string | null;
+  /** Stored (or given up) already: by the queue, or synchronously by a reader that could not wait. */
+  done: boolean;
 }
 
 // Kept across dev hot reloads so a reload does not leave a second connection open.
@@ -100,15 +127,25 @@ export function maxHistoryBytes(env: Record<string, string | undefined> = proces
 
 // Quality 5: close to the best ratio on JSON at a fraction of quality 11's CPU cost, which
 // matters because a version is compressed on every write.
+const brotliOptions = (size: number): BrotliOptions => ({
+  params: {
+    [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
+    [constants.BROTLI_PARAM_QUALITY]: 5,
+    [constants.BROTLI_PARAM_SIZE_HINT]: size,
+  },
+});
+
 export function compress(json: string): Uint8Array {
   const input = Buffer.from(json, 'utf8');
-  return brotliCompressSync(input, {
-    params: {
-      [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
-      [constants.BROTLI_PARAM_QUALITY]: 5,
-      [constants.BROTLI_PARAM_SIZE_HINT]: input.length,
-    },
-  });
+  return brotliCompressSync(input, brotliOptions(input.length));
+}
+
+const brotliCompressAsync = promisify(brotliCompress);
+
+/** compress() on the thread pool: the event loop (and every other board) keeps running meanwhile. */
+async function compressAsync(json: string): Promise<Uint8Array> {
+  const input = Buffer.from(json, 'utf8');
+  return brotliCompressAsync(input, brotliOptions(input.length));
 }
 
 function decode(codec: unknown, data: unknown): string {
@@ -180,7 +217,11 @@ function open(): HistoryState {
     // lets maintenance hand freed pages back to the disk without rewriting the whole file.
     db.exec('PRAGMA auto_vacuum = INCREMENTAL');
     // WAL lets the dev server and a test or script read while another process writes.
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 2000;');
+    const journal = db.prepare('PRAGMA journal_mode = WAL').get()?.journal_mode;
+    db.exec('PRAGMA busy_timeout = 2000');
+    // In WAL mode NORMAL only syncs at checkpoints and stays consistent after any crash: a power cut
+    // can at worst lose the last commits. Outside WAL (a file system without shared memory) keep FULL.
+    if (journal === 'wal') db.exec('PRAGMA synchronous = NORMAL');
     const migrated = migrate(db);
     db.exec('CREATE INDEX IF NOT EXISTS board_history_saved_at ON board_history (saved_at)');
     if (migrated || Number(db.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum) !== 2) {
@@ -218,7 +259,7 @@ function open(): HistoryState {
       ),
       total: db.prepare('SELECT COUNT(*) AS versions, COALESCE(SUM(bytes), 0) AS bytes FROM board_history'),
     };
-    const state: HistoryState = { revision: REVISION, db, file, maxBytes: maxHistoryBytes(), total: 0, latest: new Map(), writes: 0, stmt };
+    const state: HistoryState = { revision: REVISION, db, file, maxBytes: maxHistoryBytes(), total: 0, latest: new Map(), writes: 0, pending: [], chains: new Map(), stmt };
     g[KEY] = state;
     maintain(state);
   } catch (error) {
@@ -245,44 +286,111 @@ function maintain(h: HistoryState): void {
   h.db.exec('PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(PASSIVE);');
 }
 
-/** Saves a version that is about to be replaced or deleted, within the per-board and global limits. */
+function pendingSave(board: BoardT, reason: HistoryEntry['reason'], author?: string): PendingSave {
+  return {
+    // A workspace board is filed as "<workspace>/<id>": one table, no clash with a default board of the same id.
+    key: workspaceKey(board.id),
+    version: board.version,
+    savedAt: new Date().toISOString(),
+    reason,
+    title: board.title,
+    cardCount: board.cards.length,
+    json: JSON.stringify(board),
+    author: author ?? null,
+    done: false,
+  };
+}
+
+/** Stores one version in a single transaction, within the per-board and global limits. */
+function store(h: HistoryState, entry: PendingSave, data: Uint8Array): void {
+  entry.done = true;
+  const at = h.pending.indexOf(entry);
+  if (at >= 0) h.pending.splice(at, 1);
+  const { key, version } = entry;
+  let total = h.total;
+  h.db.exec('BEGIN IMMEDIATE');
+  try {
+    const replaced = h.stmt.sizeOf.get(key, version);
+    h.stmt.insert.run(key, version, entry.savedAt, entry.reason, entry.title, entry.cardCount, 'br', data, data.length, Buffer.byteLength(entry.json), entry.author);
+    total += data.length - Number(replaced?.bytes ?? 0);
+    total -= sum(h.stmt.trim.all(key, key, HISTORY_LIMIT));
+    // The version just saved is never evicted: it is the one a user is most likely to want back.
+    while (total > h.maxBytes) {
+      const removed = h.stmt.evict.all(key, version);
+      if (!removed.length) break;
+      total -= sum(removed);
+    }
+    h.db.exec('COMMIT');
+  } catch (error) {
+    if (h.db.isTransaction) h.db.exec('ROLLBACK');
+    throw error;
+  }
+  h.total = total;
+  const cached = h.latest.get(key);
+  if (cached !== undefined) h.latest.set(key, Math.max(cached, version));
+  if (++h.writes % MAINTENANCE_EVERY === 0) maintain(h);
+}
+
+/**
+ * Stores the pending saves of one board key (every key when omitted) synchronously, in queue order.
+ * A failed save is logged and dropped, like a failed queued one: history must not break reads.
+ */
+function flush(h: HistoryState, key?: string): void {
+  for (const entry of h.pending.filter((e) => key === undefined || e.key === key)) {
+    if (entry.done) continue;
+    try {
+      store(h, entry, compress(entry.json));
+    } catch (error) {
+      console.error(`[board] could not save history of ${entry.key}:`, (error as Error).message);
+    }
+  }
+}
+
+/** Saves a version that is about to be replaced or deleted, synchronously (after the board's queued saves). */
 export function recordVersion(board: BoardT, reason: HistoryEntry['reason'], author?: string): void {
   const h = open();
-  // A workspace board is filed as "<workspace>/<id>": one table, no clash with a default board of the same id.
-  const key = workspaceKey(board.id);
-  const json = JSON.stringify(board);
-  const data = compress(json);
-  const replaced = h.stmt.sizeOf.get(key, board.version);
-  h.stmt.insert.run(
-    key,
-    board.version,
-    new Date().toISOString(),
-    reason,
-    board.title,
-    board.cards.length,
-    'br',
-    data,
-    data.length,
-    Buffer.byteLength(json),
-    author ?? null,
-  );
-  h.total += data.length - Number(replaced?.bytes ?? 0);
-  h.total -= sum(h.stmt.trim.all(key, key, HISTORY_LIMIT));
-  // The version just saved is never evicted: it is the one a user is most likely to want back.
-  while (h.total > h.maxBytes) {
-    const removed = h.stmt.evict.all(key, board.version);
-    if (!removed.length) break;
-    h.total -= sum(removed);
-  }
-  const cached = h.latest.get(key);
-  if (cached !== undefined) h.latest.set(key, Math.max(cached, board.version));
-  if (++h.writes % MAINTENANCE_EVERY === 0) maintain(h);
+  const entry = pendingSave(board, reason, author);
+  flush(h, entry.key);
+  store(h, entry, compress(entry.json));
+}
+
+/**
+ * Queues a version to save, for the store's write path: the board is captured now, compressed on
+ * the thread pool and stored after the board's earlier queued saves. The returned promise settles
+ * once it is stored (or rejects if storing failed); readers do not need to wait for it, since they
+ * flush the queue first. Opening the database happens now, so an unusable history throws here.
+ */
+export function queueVersion(board: BoardT, reason: HistoryEntry['reason'], author?: string): Promise<void> {
+  const h = open();
+  const entry = pendingSave(board, reason, author);
+  h.pending.push(entry);
+  const run = (h.chains.get(entry.key) ?? Promise.resolve()).then(async () => {
+    if (entry.done) return;
+    const data = await compressAsync(entry.json);
+    // A reader, a purge or closeHistory may have handled it while it was being compressed.
+    if (!entry.done) store(h, entry, data);
+  });
+  const tail = run.catch(() => {});
+  h.chains.set(entry.key, tail);
+  void tail.then(() => {
+    if (h.chains.get(entry.key) === tail) h.chains.delete(entry.key);
+  });
+  return run;
+}
+
+/** Stores every queued save now (tests, shutdown). */
+export function flushHistory(): void {
+  const h = g[KEY];
+  if (h?.db.isOpen) flush(h);
 }
 
 /** Newest first, at most `limit` entries. */
 export function listVersions(id: string, limit = HISTORY_LIMIT): HistoryEntry[] {
-  return open()
-    .stmt.list.all(workspaceKey(id), limit)
+  const h = open();
+  const key = workspaceKey(id);
+  flush(h, key);
+  return h.stmt.list
+    .all(key, limit)
     .map((row) => ({
       version: Number(row.version),
       savedAt: String(row.saved_at),
@@ -297,19 +405,24 @@ export function listVersions(id: string, limit = HISTORY_LIMIT): HistoryEntry[] 
 
 /** The saved JSON of one version, unparsed: the store validates it before restoring. */
 export function readVersion(id: string, version: number): string | null {
-  const row = open().stmt.get.get(workspaceKey(id), version);
+  const h = open();
+  const key = workspaceKey(id);
+  flush(h, key);
+  const row = h.stmt.get.get(key, version);
   return row ? decode(row.codec, row.data) : null;
 }
 
-/** Highest saved version, so a board created again after a delete keeps counting up. */
+/** Highest saved or queued version, so a board created again after a delete keeps counting up. */
 export function latestVersion(id: string): number {
   const h = open();
   const key = workspaceKey(id);
-  const cached = h.latest.get(key);
-  if (cached !== undefined) return cached;
-  const row = h.stmt.latest.get(key);
-  const version = row?.version == null ? 0 : Number(row.version);
-  h.latest.set(key, version);
+  let version = h.latest.get(key);
+  if (version === undefined) {
+    const row = h.stmt.latest.get(key);
+    version = row?.version == null ? 0 : Number(row.version);
+    h.latest.set(key, version);
+  }
+  for (const entry of h.pending) if (entry.key === key && entry.version > version) version = entry.version;
   return version;
 }
 
@@ -323,6 +436,11 @@ export function purgeVersions(id: string): number {
   h.db.exec('PRAGMA secure_delete = ON');
   try {
     const key = workspaceKey(id);
+    // Queued saves of this board must not land after the purge.
+    for (const entry of h.pending.filter((e) => e.key === key)) {
+      entry.done = true;
+      h.pending.splice(h.pending.indexOf(entry), 1);
+    }
     const { changes } = h.stmt.purge.run(key);
     h.latest.delete(key);
     h.total = Number(h.stmt.total.get()?.bytes ?? 0);
@@ -336,6 +454,7 @@ export function purgeVersions(id: string): number {
 /** Number of saved versions and their total size, for status and backup commands. */
 export function historyStats(): HistoryStats {
   const h = open();
+  flush(h);
   const row = h.stmt.total.get();
   return { versions: Number(row?.versions ?? 0), bytes: Number(row?.bytes ?? 0), maxBytes: h.maxBytes };
 }
@@ -355,8 +474,10 @@ export function historyExists(): boolean {
   return current?.file === historyFile() || existsSync(historyFile());
 }
 
+/** Closes the connection after storing the queued saves, which belong to this file. */
 export function closeHistory(): void {
   const h = g[KEY];
+  if (h?.db.isOpen) flush(h);
   g[KEY] = undefined;
   if (h?.db.isOpen) h.db.close();
 }

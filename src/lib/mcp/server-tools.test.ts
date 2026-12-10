@@ -103,7 +103,7 @@ describe('ifUnchangedSince and owners', () => {
     await call('board_put_cards', { board: 'b', cards: [kpi('a', 1), kpi('b', 1)] });
     const seen = (await ctx.store.getBoard('b'))!.cards[0]!.updatedAt;
     await new Promise((r) => setTimeout(r, 5));
-    await call('board_patch_card', { board: 'b', card: 'a', content: { value: 2 } });
+    await call('board_patch_cards', { board: 'b', patches: [{ card: 'a', content: { value: 2 } }] });
     const refused = await call('board_patch_cards', { board: 'b', patches: [{ card: 'a', ifUnchangedSince: seen, content: { value: 3 } }, { card: 'b', content: { value: 3 } }] });
     expect(refused.isError).toBe(true);
     expect(text(refused)).toMatch(/"a" \(updatedAt .+\)/);
@@ -121,12 +121,12 @@ describe('ifUnchangedSince and owners', () => {
     await call('board_put_cards', { board: 'b', cards: [kpi('mine', 1)], as: 'alpha' });
     await call('board_put_cards', { board: 'b', cards: [kpi('theirs', 1)], as: 'beta' });
     expect((await ctx.store.getBoard('b'))!.cards.map((c) => c.owner)).toEqual(['alpha', 'beta']);
-    const refused = await call('board_patch_card', { board: 'b', card: 'theirs', content: { value: 2 }, as: 'alpha' });
+    const refused = await call('board_patch_cards', { board: 'b', patches: [{ card: 'theirs', content: { value: 2 } }], as: 'alpha' });
     expect(refused.isError).toBe(true);
     expect(text(refused)).toContain('"theirs" (owner beta)');
-    expect((await call('board_patch_card', { board: 'b', card: 'theirs', content: { value: 2 }, as: 'alpha', force: true })).isError).toBeFalsy();
+    expect((await call('board_patch_cards', { board: 'b', patches: [{ card: 'theirs', content: { value: 2 } }], as: 'alpha', force: true })).isError).toBeFalsy();
     // Without "as", nothing changes for existing callers.
-    expect((await call('board_patch_card', { board: 'b', card: 'theirs', content: { value: 3 } })).isError).toBeFalsy();
+    expect((await call('board_patch_cards', { board: 'b', patches: [{ card: 'theirs', content: { value: 3 } }] })).isError).toBeFalsy();
     const mine = data(await call('board_get', { board: 'b', owner: 'alpha' }));
     expect(mine.cards.map((c: { id: string }) => c.id)).toEqual(['mine']);
     expect(mine.cards[0].owner).toBe('alpha');
@@ -139,11 +139,11 @@ describe('ifUnchangedSince and owners', () => {
   it('prunes only the writer\'s own cards when "as" is given', async () => {
     await call('board_put_cards', { board: 'b', cards: [kpi('a1', 1), kpi('a2', 1)], as: 'alpha' });
     await call('board_put_cards', { board: 'b', cards: [kpi('b1', 1)], as: 'beta' });
-    await call('board_apply', { board: 'b', cards: [kpi('a1', 2)], prune: true, as: 'alpha' });
+    await call('board_apply', { board: 'b', cards: [kpi('a1', 2)], prune: true, as: 'alpha', confirm: true });
     expect((await ctx.store.getBoard('b'))!.cards.map((c) => c.id)).toEqual(['a1', 'b1']);
     const removed = await call('board_remove_cards', { board: 'b', cards: ['b1'], as: 'alpha' });
     expect(removed.isError).toBe(true);
-    const cleared = await call('board_clear', { board: 'b', as: 'alpha' });
+    const cleared = await call('board_clear', { board: 'b', as: 'alpha', confirm: true });
     expect(text(cleared)).toContain('owner beta');
   });
 });
@@ -176,7 +176,7 @@ describe('board_report', () => {
 
   it('keeps a card the user rearranged and caps the journal', async () => {
     await call('board_report', { board: 'run', agent: 'a', state: 'running', message: 'go' });
-    await call('board_patch_card', { board: 'run', card: 'agents-journal', span: 6, title: 'Log' });
+    await call('board_patch_cards', { board: 'run', patches: [{ card: 'agents-journal', span: 6, title: 'Log' }] });
     const { AGENTS_JOURNAL_KEEP } = ctx.store;
     const board = (await ctx.store.getBoard('run'))!;
     const journal = board.cards.find((c) => c.id === 'agents-journal')!;
@@ -352,9 +352,39 @@ describe('elicitation of destructive calls', () => {
     expect((await ctx.store.getBoard('b'))!.cards).toEqual([]);
   });
 
-  it('runs as before for a client without elicitation, and below the thresholds', async () => {
+  it('refuses a client without elicitation until it passes confirm: true, saying what would go', async () => {
     await ctx.store.applyBoard('b', { title: 'Big', cards: six });
-    expect((await call('board_remove_cards', { board: 'b', cards: ['c0', 'c1', 'c2', 'c3', 'c4', 'c5'] })).isError).toBeFalsy();
+    const ids = six.map((c) => c.id);
+    const refused = await call('board_remove_cards', { board: 'b', cards: ids });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toBe(
+      'Confirmation needed, nothing was changed: Remove 6 cards from the board "Big"? Ask the user in the conversation; only if they agree, call board_remove_cards again with the same arguments plus "confirm": true.',
+    );
+    const pruned = await call('board_apply', { board: 'b', cards: [kpi('c0', 0)], prune: true });
+    expect(text(pruned)).toMatch(/Remove 5 card\(s\) from the board "Big" \(c1, c2, c3, c4, c5\)\?.*board_apply again/);
+    expect(text(await call('board_clear', { board: 'b' }))).toContain('Remove all 6 card(s) of the board "Big"?');
+    expect(text(await call('board_delete', { board: 'b', purge: true }))).toContain('Delete the board "Big" (6 card(s)) and erase its whole history?');
+    expect((await call('board_clear', { board: 'b', confirm: false })).isError).toBe(true);
+    expect((await ctx.store.getBoard('b'))!.cards).toHaveLength(6);
+    // Below the threshold nothing is asked; an empty or missing board needs no confirmation either.
+    expect((await call('board_remove_cards', { board: 'b', cards: ['c5'] })).isError).toBeFalsy();
+    expect((await call('board_remove_cards', { board: 'b', cards: ids, confirm: true })).isError).toBeFalsy();
+    expect((await ctx.store.getBoard('b'))!.cards).toEqual([]);
+    expect((await call('board_clear', { board: 'b' })).isError).toBeFalsy();
+    expect((await call('board_delete', { board: 'b', confirm: true })).structuredContent).toMatchObject({ deleted: true });
+    expect((await call('board_delete', { board: 'never' })).structuredContent).toMatchObject({ deleted: false });
+  });
+
+  it('keeps asking a client that can elicit, whatever confirm says', async () => {
+    const asked: string[] = [];
+    const no = await connect((p) => (asked.push(p.message), { action: 'decline' }));
+    await ctx.store.applyBoard('b', { title: 'Big', cards: six });
+    expect(text(await callWith(no, 'board_clear', { board: 'b', confirm: true }))).toContain('declined');
+    expect(asked).toEqual(['Remove all 6 card(s) of the board "Big"?']);
+    expect((await ctx.store.getBoard('b'))!.cards).toHaveLength(6);
+  });
+
+  it('runs below the thresholds without asking', async () => {
     const asked: string[] = [];
     const yes = await connect((p) => (asked.push(p.message), { action: 'accept', content: { confirm: true } }));
     await ctx.store.applyBoard('b', { cards: six.slice(0, 5) });

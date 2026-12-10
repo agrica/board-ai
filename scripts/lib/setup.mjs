@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { hookConfigIssues } from './claude-hook.mjs';
 import { cliPrefix, missingFiles } from './invocation.mjs';
 
 export const SERVER_NAME = 'board';
@@ -117,11 +118,42 @@ async function writeDesktop(file, config, existed) {
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+/** The Claude Code settings files that may hold a claude-hook entry: user, then project and local. */
+export function claudeSettingsPaths({ home = os.homedir(), cwd = process.cwd() } = {}) {
+  return [path.join(home, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')];
+}
+
+/**
+ * setup --check: report lines for the claude-hook entries of these settings files. A file that is
+ * missing, unreadable or not JSON is skipped: the hook is optional and this check only looks for
+ * an outdated entry (synchronous, or TodoWrite only).
+ */
+export async function checkClaudeHook(files) {
+  const lines = [];
+  let ok = true;
+  for (const file of new Set(files)) {
+    let settings;
+    try {
+      settings = JSON.parse(await readFile(file, 'utf8'));
+    } catch {
+      continue;
+    }
+    const issues = hookConfigIssues(settings);
+    if (issues === undefined) continue;
+    if (!issues.length) lines.push(`Claude Code hook: up to date in ${file}`);
+    else {
+      ok = false;
+      lines.push(`Claude Code hook: old claude-hook config in ${file} (${issues.join('; ')}); replace its entries with the output of: board claude-hook --print-config`);
+    }
+  }
+  return { ok, lines };
+}
+
 /**
  * One setup action on both targets. Returns report lines and whether everything succeeded.
  * action: 'add' | 'check' | 'remove'.
  */
-export async function setup({ action, url, desktop, force = false, dryRun = false, node, cli, env = {}, exists = existsSync, claude = runClaude, ping, desktopFile = desktopConfigPath() }) {
+export async function setup({ action, url, desktop, force = false, dryRun = false, node, cli, env = {}, exists = existsSync, claude = runClaude, ping, desktopFile = desktopConfigPath(), claudeSettingsFiles = [] }) {
   const lines = [];
   let ok = true;
   const say = (line) => lines.push(line);
@@ -154,6 +186,8 @@ export async function setup({ action, url, desktop, force = false, dryRun = fals
       if (existing === undefined) failed('Claude Code: "board" is not registered (run: board setup).');
       else if (existing !== url) failed(`Claude Code: "board" points to ${existing}, not ${url} (run: board setup --force).`);
       else say(`Claude Code: registered, ${url}`);
+      const hook = await checkClaudeHook(claudeSettingsFiles);
+      for (const line of hook.lines) (hook.ok ? say : failed)(line);
     } else if (action === 'add') {
       if (existing === url) say(`Claude Code: already registered at ${url}`);
       else if (existing !== undefined && !force) failed(`Claude Code: "board" is already registered with ${existing}; pass --force to replace it.`);

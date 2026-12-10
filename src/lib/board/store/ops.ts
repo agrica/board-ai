@@ -215,7 +215,7 @@ export function prunedCards(board: BoardT | null, listed: string[], opts: Pick<W
 /** Merges a content patch and array ops, then checks the result against the card's own type. */
 function patchContent(card: CardT, patch: Record<string, unknown> | undefined, ops: CardPatch['ops'], warn: (message: string) => void): CardT['content'] {
   if (patch?.type !== undefined && patch.type !== card.content.type) {
-    throw new BoardError(`board_patch_card cannot change a card's type (${card.content.type} → ${String(patch.type)}); use board_put_cards to replace it.`);
+    throw new BoardError(`A patch cannot change a card's type (${card.content.type} → ${String(patch.type)}); use board_put_cards to replace it.`);
   }
   const merged: Record<string, unknown> = { ...card.content };
   for (const [key, value] of Object.entries(patch ?? {})) {

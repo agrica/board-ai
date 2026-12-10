@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { BoardT, CardT } from '@/lib/board/schema';
-import { ID_PATTERN } from '@/lib/board/schema';
+import { ID_PATTERN } from '@/lib/board/schema-plain';
 
 /** Presentation mode (?present=1): one section per slide, full screen, driven by the keyboard or by Claude. */
 

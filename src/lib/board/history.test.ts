@@ -183,3 +183,73 @@ describe('history storage', () => {
     expect(history.historyStats().bytes).toBe(once);
   });
 });
+
+const count = (id: string) => Number(history.historyDatabase().prepare('SELECT COUNT(*) AS n FROM board_history WHERE board = ?').get(id)?.n);
+
+describe('history write path', () => {
+  it('runs in WAL mode with synchronous=NORMAL', () => {
+    const db = history.historyDatabase();
+    expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
+    expect(Number(db.prepare('PRAGMA synchronous').get()?.synchronous)).toBe(1);
+  });
+
+  it('stores queued saves in queue order and counts them before they land', async () => {
+    const saves = [1, 2, 3].map((v) => history.queueVersion(board(v, `T${v}`), 'write', 'agent'));
+    expect(history.latestVersion('main')).toBe(3); // a queued version is never handed out again
+    expect(count('main')).toBe(0);
+    await Promise.all(saves);
+    expect(count('main')).toBe(3);
+    expect(history.listVersions('main').map((e) => [e.version, e.title, e.author])).toEqual([
+      [3, 'T3', 'agent'],
+      [2, 'T2', 'agent'],
+      [1, 'T1', 'agent'],
+    ]);
+  });
+
+  it('lets readers see a queued save at once, without storing it twice', async () => {
+    const saving = history.queueVersion(board(1, 'Queued'), 'write');
+    expect(JSON.parse(history.readVersion('main', 1)!)).toMatchObject({ title: 'Queued' });
+    history.recordVersion(board(2), 'write');
+    await saving;
+    expect(history.listVersions('main').map((e) => e.version)).toEqual([2, 1]);
+    expect(history.historyStats().versions).toBe(2);
+  });
+
+  it('flushes pending saves for stats, flushHistory and closeHistory', async () => {
+    const first = history.queueVersion(board(1), 'write');
+    expect(history.historyStats().versions).toBe(1);
+    const second = history.queueVersion(board(2), 'write');
+    history.flushHistory();
+    expect(count('main')).toBe(2);
+    const third = history.queueVersion(board(3), 'write');
+    history.closeHistory();
+    history.flushHistory(); // nothing open: a no-op
+    await Promise.all([first, second, third]);
+    expect(history.listVersions('main').map((e) => e.version)).toEqual([3, 2, 1]);
+  });
+
+  it('drops queued saves of a purged board', async () => {
+    const saving = history.queueVersion(board(1), 'write');
+    const other = history.queueVersion({ ...board(1), id: 'other' }, 'write');
+    history.purgeVersions('main');
+    await Promise.all([saving, other]);
+    expect(history.listVersions('main')).toEqual([]);
+    expect(history.latestVersion('main')).toBe(0);
+    expect(history.listVersions('other')).toHaveLength(1);
+  });
+
+  it('rolls a failed save back: the queued promise rejects and a flushing reader logs it', async () => {
+    history.recordVersion(board(1), 'write');
+    history.historyDatabase().exec("CREATE TRIGGER refuse BEFORE INSERT ON board_history BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    await expect(history.queueVersion(board(2), 'write')).rejects.toThrow('refused');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const saving = history.queueVersion(board(3), 'write');
+    expect(history.readVersion('main', 3)).toBeNull();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('could not save history of main'), 'refused');
+    await saving; // already handled by the reader: the queue skips it
+    expect(() => history.recordVersion(board(4), 'write')).toThrow('refused');
+    expect(history.historyDatabase().isTransaction).toBe(false);
+    expect(history.listVersions('main').map((e) => e.version)).toEqual([1]);
+    expect(history.historyStats().versions).toBe(1);
+  });
+});

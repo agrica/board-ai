@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { ID_PATTERN } from '@/lib/board/schema';
+import { ID_PATTERN } from '@/lib/board/schema-plain';
 
 /** Wall mode: a board left on a TV or a spare screen, read from afar and never touched. */
 

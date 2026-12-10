@@ -509,6 +509,31 @@ describe('history', () => {
     expect(error).toHaveBeenCalledWith(expect.stringContaining('could not save history of main'), expect.any(String));
     expect(error).toHaveBeenCalledWith(expect.stringContaining('could not read history of main'), expect.any(String));
   });
+
+  it('saves every replaced version in order for concurrent writes, before each write returns', async () => {
+    await ctx.store.putCards('main', [kpi('a', 0)]);
+    const write = async (value: number) => {
+      const board = await ctx.store.patchCard('main', 'a', { content: { value } });
+      // Once a write has returned, the version it replaced is in the history.
+      return [board.version, (await ctx.store.boardHistory('main')).some((v) => v.version === board.version - 1)];
+    };
+    const results = await Promise.all(Array.from({ length: 8 }, (_, i) => write(i + 1)));
+    expect(results).toEqual([2, 3, 4, 5, 6, 7, 8, 9].map((version) => [version, true]));
+    expect((await ctx.store.boardHistory('main')).map((v) => v.version)).toEqual([8, 7, 6, 5, 4, 3, 2, 1]);
+    const history = await import('./history');
+    expect(JSON.parse(history.readVersion('main', 5)!).cards[0].content.value).toBe(4);
+  });
+
+  it('still writes when storing a queued version fails', async () => {
+    await ctx.store.putCards('main', [kpi('a', 1)]);
+    const history = await import('./history');
+    history.historyDatabase().exec("CREATE TRIGGER refuse BEFORE INSERT ON board_history BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const board = await ctx.store.putCards('main', [kpi('a', 2)]);
+    expect(board.version).toBe(2);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('could not save history of main'), 'refused');
+    expect(await ctx.store.boardHistory('main')).toEqual([]);
+  });
 });
 
 describe('patching newer card fields', () => {

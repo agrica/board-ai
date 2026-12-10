@@ -3,7 +3,8 @@
 import dynamic from 'next/dynamic';
 import type { ReactNode } from 'react';
 import type { z } from 'zod';
-import { figureBounds, type FigureContent } from '@/lib/board/schema';
+import type { FigureContent } from '@/lib/board/schema';
+import { figureBounds } from '@/lib/board/schema-plain';
 import { useFormatters, useMessages } from '@/lib/i18n/react';
 import { projectLat } from './geo';
 import { HEIGHT, markColor } from './status';

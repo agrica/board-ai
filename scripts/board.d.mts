@@ -62,6 +62,8 @@ export interface RunOptions {
   /** setup: replaces the claude CLI runner and the Claude Desktop config path. */
   claude?: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string; missing: boolean }>;
   desktopFile?: string;
+  /** setup --check: the Claude Code settings files searched for an outdated claude-hook entry. */
+  claudeSettingsFiles?: string[];
   /** mcp-bridge: the stream read line by line instead of process.stdin. */
   stdinStream?: NodeJS.ReadableStream;
   now?: () => Date;
@@ -69,6 +71,8 @@ export interface RunOptions {
   /** restore-backup: the board schema used before any write (null: server validation only). */
   schema?: { safeParse(value: unknown): { success: boolean; error?: { issues: { path: PropertyKey[]; message: string }[] } } } | null;
   hookTimeoutMs?: number;
+  /** claude-hook: where the Task tools' list of each session is kept (default: a folder in the OS temp dir). */
+  hookStateDir?: string;
 }
 
 export const PROTOCOL_VERSION: string;
@@ -82,7 +86,7 @@ export class CliError extends Error {
 }
 export function baseUrl(env?: Record<string, string | undefined>): string;
 export function parseSse(text: string): unknown[];
-export function createClient(options: { url: string; fetch?: FetchLike; timeoutMs?: number; endpoint?: string }): McpClient;
+export function createClient(options: { url: string; fetch?: FetchLike; timeoutMs?: number; endpoint?: string; handshake?: boolean }): McpClient;
 export function mcpEndpoint(flags: Record<string, string | boolean>, env: Record<string, string | undefined>): string;
 export function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string | true> };
 export function parseAssignments(items: string[]): { patch: Record<string, unknown>; content: Record<string, unknown> };

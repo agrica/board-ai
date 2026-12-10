@@ -1,5 +1,5 @@
 import type { BoardT, CardT } from '@/lib/board/schema';
-import { ID_PATTERN } from '@/lib/board/schema';
+import { ID_PATTERN } from '@/lib/board/schema-plain';
 
 /**
  * Tabbed groups: cards of one section that share an envelope `group` render as one block with a tab per card.
