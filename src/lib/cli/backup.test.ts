@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -232,5 +233,11 @@ describe('backup helpers', () => {
     expect(await loadBoardSchema(empty)).toBeNull();
     const schema = await loadBoardSchema();
     expect(schema?.safeParse).toBeTypeOf('function');
+  });
+
+  it('loads the schema under plain Node, as the CLI does', () => {
+    // Vitest resolves extensionless imports that Node's type stripping does not: check with a real node process.
+    const script = "import('./scripts/lib/backup.mjs').then(async (m) => console.log((await m.loadBoardSchema()) ? 'loaded' : 'null'))";
+    expect(execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' }).trim()).toBe('loaded');
   });
 });

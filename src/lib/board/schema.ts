@@ -1,5 +1,7 @@
 import * as z from 'zod';
-import { CHART_KINDS, chartTree, hasValueAxes, isCartesian, isSingleSeries, sankeyGraph } from './chart-shapes';
+// With its extension: the CLI's restore check imports this file under plain Node (type stripping), which resolves no
+// extensionless path. Keep every relative import of this file in that form.
+import { CHART_KINDS, chartTree, hasValueAxes, isCartesian, isSingleSeries, sankeyGraph } from './chart-shapes.ts';
 
 // The board page imports this module too, and its CSP has no 'unsafe-eval': without this, zod probes
 // new Function() at first parse and the browser logs a blocked-eval report. The JIT only speeds up big objects.
