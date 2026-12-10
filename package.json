@@ -1,6 +1,7 @@
 {
   "name": "board-ai",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Local information board driven by an MCP server (Streamable HTTP, spec 2026-07-28) with an Agent Skill.",

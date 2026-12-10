@@ -1,6 +1,6 @@
 # Board AI
 
-[![CI](https://github.com/jmorille/board-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmorille/board-ai/actions/workflows/ci.yml?query=branch%3Amain) [![Dernière version](https://img.shields.io/github/v/release/jmorille/board-ai?label=version)](https://github.com/jmorille/board-ai/releases/latest) [![Node.js 24 ou plus](https://img.shields.io/badge/node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/) [![Dernier commit](https://img.shields.io/github/last-commit/jmorille/board-ai/main?label=dernier%20commit)](https://github.com/jmorille/board-ai/commits/main)
+[![CI](https://github.com/jmorille/board-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmorille/board-ai/actions/workflows/ci.yml?query=branch%3Amain) [![Dernière version](https://img.shields.io/github/v/release/jmorille/board-ai?label=version)](https://github.com/jmorille/board-ai/releases/latest) [![Node.js 24 ou plus](https://img.shields.io/badge/node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/) [![Dernier commit](https://img.shields.io/github/last-commit/jmorille/board-ai/main?label=dernier%20commit)](https://github.com/jmorille/board-ai/commits/main) [![Licence MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 Tableau d'affichage local que Claude (ou tout client MCP) remplit en direct : indicateurs, jauges, statuts, tableaux, graphiques, journaux, kanban, formules et figures. Les données restent sur la machine.
 
@@ -359,3 +359,7 @@ Les composants d'interface viennent d'Astryx : `pnpm astryx component <Nom>` don
 Un tag `vX.Y.Z` poussé sur GitHub relance la CI complète puis publie une release avec l'archive `.zip`/`.tar.gz` et ses sommes SHA-256. Dependabot ouvre chaque semaine les mises à jour ; toutes, versions majeures comprises, sont fusionnées automatiquement dès que les vérifications requises sont vertes. Cela suppose, dans les réglages du dépôt, « Allow auto-merge » activé et une protection de `main` qui exige le check « CI OK » (branche à jour avant fusion).
 
 La release contient aussi `board-ai.tgz` (`npm pack` du dossier de release), lancé par `npx <url du fichier>` : la distribution reste entièrement sur GitHub, rien n'est publié sur npm. `scripts/package-release.mjs` écrit dans ce dossier un `package.json` : le lanceur `bin/board-ai.mjs`, et toutes les dépendances du serveur autonome embarquées (`bundleDependencies`), si bien que l'installation ne télécharge rien d'autre. Avant publication, la CI lance le paquet avec npx et vérifie que le board répond.
+
+## Licence
+
+[MIT](LICENSE).

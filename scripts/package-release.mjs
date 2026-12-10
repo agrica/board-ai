@@ -28,6 +28,7 @@ await cp('scripts/lib', path.join(out, 'lib'), { recursive: true });
 await cp('templates', path.join(out, 'templates'), { recursive: true });
 // The npx launcher (bin/board-ai.mjs imports ../lib/launcher.mjs, ../board.mjs and ../server.js).
 await cp('scripts/bin', path.join(out, 'bin'), { recursive: true });
+await cp('LICENSE', path.join(out, 'LICENSE'));
 // Never ship local state or tooling folders, even if the build traced them. Keep this list in
 // sync with outputFileTracingExcludes in next.config.ts: that one stops tracing, this one is the
 // safety net if a future Next.js copies a folder anyway.
@@ -70,6 +71,7 @@ await writeFile(
       name: 'board-ai',
       version: npmVersion,
       description: project.description,
+      license: project.license,
       // Same module type as the project: the standalone server.js is an ES module.
       type: project.type,
       bin: { 'board-ai': 'bin/board-ai.mjs' },
