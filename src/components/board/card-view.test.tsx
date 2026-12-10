@@ -2,7 +2,8 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { CardT } from '@/lib/board/schema';
-import { CardView } from './card-view';
+import { CardView, SCROLL_SLACK } from './card-view';
+import { SCROLL_HEIGHT } from './status';
 
 vi.mock('recharts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('recharts')>()),
@@ -185,5 +186,28 @@ describe('CardView', () => {
     cleanup();
     const ok = render(<CardView card={{ ...base, content: { type: 'kpi', value: 3, sparkline: [1, 2] } }} />);
     await waitFor(() => expect(ok.container.querySelector('.recharts-area-curve')?.getAttribute('stroke')).toBe('var(--color-data-categorical-blue)'));
+  });
+});
+
+
+const height = (h: number) => Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => h });
+const list = (n: number): CardT => ({ id: 'l', title: 'Liste', updatedAt: '2026-12-10T08:00:00Z', content: { type: 'list', items: Array.from({ length: n }, (_, i) => ({ label: 'item ' + i })) } });
+
+describe('scroll box slack', () => {
+  const realRO = globalThis.ResizeObserver;
+  afterEach(() => {
+    globalThis.ResizeObserver = realRO;
+    delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+  });
+
+  it('grows instead of scrolling when the content passes the height by less than a row', () => {
+    globalThis.ResizeObserver = class { observe() {} disconnect() {} unobserve() {} } as unknown as typeof ResizeObserver;
+    height(SCROLL_HEIGHT.md + 2);
+    render(<CardView card={list(7)} />);
+    expect(screen.getByRole('region', { name: 'Liste' }).style.maxHeight).toBe('');
+    cleanup();
+    height(SCROLL_HEIGHT.md + SCROLL_SLACK + 1);
+    render(<CardView card={list(30)} />);
+    expect(screen.getByRole('region', { name: 'Liste' }).style.maxHeight).toBe(SCROLL_HEIGHT.md + 'px');
   });
 });

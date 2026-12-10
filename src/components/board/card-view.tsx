@@ -131,11 +131,50 @@ const NO_BLEED = {
  * and once focusable it needs a name so screen readers announce what it holds.
  */
 function Scroll({ size, label, children }: { size: Size; label: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const max = SCROLL_HEIGHT[size];
+  const fits = useFitsWithin(ref, max + SCROLL_SLACK);
   return (
-    <VStack isScrollable style={{ ...NO_BLEED, maxHeight: SCROLL_HEIGHT[size] }} tabIndex={0} role="region" aria-label={label}>
+    <VStack ref={ref} isScrollable style={{ ...NO_BLEED, maxHeight: fits ? undefined : max }} tabIndex={0} role="region" aria-label={label}>
       {children}
     </VStack>
   );
+}
+
+/**
+ * Content that passes the scroll height by less than about one row: the box grows to show it instead. A scrollbar
+ * that hides a few pixels (or half a line) only makes the reader scroll for nothing.
+ */
+export const SCROLL_SLACK = 64;
+
+/** True once the box's content is measured no taller than `limit`; follows the content as it changes. */
+function useFitsWithin(ref: RefObject<HTMLDivElement | null>, limit: number) {
+  const [fits, setFits] = useState(false);
+  useEffect(() => {
+    const box = ref.current;
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    // scrollHeight is the content's full height, clipped or not, so one measure works in both states.
+    const measure = () => setFits(box.scrollHeight <= limit);
+    const observer = new ResizeObserver(measure);
+    const observeChildren = () => {
+      observer.disconnect();
+      observer.observe(box);
+      for (const child of box.children) observer.observe(child);
+    };
+    observeChildren();
+    // Rows added or removed by a live patch change the children themselves.
+    const mutations = new MutationObserver(() => {
+      observeChildren();
+      measure();
+    });
+    mutations.observe(box, { childList: true });
+    measure();
+    return () => {
+      observer.disconnect();
+      mutations.disconnect();
+    };
+  }, [ref, limit]);
+  return fits;
 }
 
 /** Height of the KPI trend line, also its skeleton's. */
