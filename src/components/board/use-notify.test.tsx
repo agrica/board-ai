@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BoardT, CardT } from '@/lib/board/schema';
-import { BURST_MS, newErrors, notificationText, notifyKey, notifyState, useDesktopNotifications } from './use-notify';
+import { BURST_MS, newErrors, notificationHref, notificationText, notifyKey, notifyState, OPEN_MESSAGE, showBoardNotification, useDesktopNotifications } from './use-notify';
 
 const card = (id: string, status?: string): CardT => ({ id, title: id.toUpperCase(), updatedAt: 'x', content: { type: 'kpi', value: 1, ...(status ? { status } : {}) } }) as CardT;
 const board = (cards: CardT[], version = 1) => ({ id: 'main', title: 'Projet', columns: 12, sections: [], cards, createdAt: 'x', updatedAt: 'x', version }) as BoardT;
@@ -79,11 +79,13 @@ describe('useDesktopNotifications', () => {
     rerender({ b: board([card('a', 'error'), card('b', 'fatal')], 3) });
     act(() => vi.advanceTimersByTime(BURST_MS - 1));
     expect(FakeNotification.sent).toHaveLength(0);
-    act(() => vi.advanceTimersByTime(1));
+    await act(async () => vi.advanceTimersByTime(1));
     expect(FakeNotification.sent).toHaveLength(1);
     const sent = FakeNotification.sent[0] as FakeNotification;
     expect(sent.title).toBe('Projet : 2 cartes en erreur');
     expect(sent.options.tag).toBe('board-ai-main');
+    expect(sent.options.icon).toBe('/icons/icon-192.png');
+    expect(sent.options.data).toEqual({ url: '/b/main?only=issues' });
 
     vi.spyOn(window, 'focus').mockImplementation(() => {});
     sent.dispatchEvent(new Event('click'));
@@ -146,5 +148,57 @@ describe('useDesktopNotifications', () => {
     const { result } = renderHook(() => useDesktopNotifications('main', null, open));
     expect(result.current.state).toBe('unsupported');
     await act(async () => result.current.toggle());
+  });
+});
+
+function stubWorkers(container: Partial<ServiceWorkerContainer> | undefined) {
+  if (container === undefined) Reflect.deleteProperty(navigator, 'serviceWorker');
+  else Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: container });
+}
+
+describe('installed app notifications', () => {
+  afterEach(() => stubWorkers(undefined));
+
+  it('links to the problems, and to the card when there is only one', () => {
+    expect(notificationHref('main', [card('a')])).toBe('/b/main?only=issues#card-a');
+    expect(notificationHref('main', [card('a'), card('b')])).toBe('/b/main?only=issues');
+  });
+
+  it('shows the notification through the service worker when one is active', async () => {
+    const showNotification = vi.fn<ServiceWorkerRegistration['showNotification']>(async () => {});
+    stubWorkers({ getRegistration: async () => ({ active: {}, showNotification }) as unknown as ServiceWorkerRegistration });
+    await showBoardNotification('T', { body: 'B', tag: 'board-ai-main', href: '/b/main?only=issues#card-a' }, vi.fn());
+    expect(showNotification).toHaveBeenCalledWith('T', { body: 'B', tag: 'board-ai-main', icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', data: { url: '/b/main?only=issues#card-a' } });
+    expect(FakeNotification.sent).toHaveLength(0);
+  });
+
+  it('falls back to a page notification without an active worker, or when the worker refuses', async () => {
+    stubWorkers({ getRegistration: async () => ({ active: null }) as unknown as ServiceWorkerRegistration });
+    await showBoardNotification('T', { body: 'B', tag: 't', href: '/b/main' }, vi.fn());
+    stubWorkers({ getRegistration: async () => ({ active: {}, showNotification: async () => Promise.reject(new TypeError('no permission')) }) as unknown as ServiceWorkerRegistration });
+    await showBoardNotification('T', { body: 'B', tag: 't', href: '/b/main' }, vi.fn());
+    stubWorkers({ getRegistration: () => Promise.reject(new Error('insecure')) });
+    await showBoardNotification('T', { body: 'B', tag: 't', href: '/b/main' }, vi.fn());
+    expect(FakeNotification.sent).toHaveLength(3);
+  });
+
+  it('follows a click relayed by the worker for this board only', () => {
+    const target = new EventTarget();
+    const startMessages = vi.fn<() => void>();
+    stubWorkers({ addEventListener: target.addEventListener.bind(target), removeEventListener: target.removeEventListener.bind(target), startMessages } as Partial<ServiceWorkerContainer>);
+    const open = vi.fn<(href: string) => void>();
+    const { unmount } = renderHook(() => useDesktopNotifications('main', null, open));
+    expect(startMessages).toHaveBeenCalled();
+    const post = (data: unknown) => target.dispatchEvent(new MessageEvent('message', { data }));
+    post({ type: OPEN_MESSAGE, href: '/b/main?only=issues#card-a' });
+    post({ type: OPEN_MESSAGE, href: '/b/main' });
+    post({ type: OPEN_MESSAGE, href: '/b/mainframe' });
+    post({ type: OPEN_MESSAGE, href: '/b/other' });
+    post({ type: 'other', href: '/b/main' });
+    post(null);
+    expect(open.mock.calls).toEqual([['/b/main?only=issues#card-a'], ['/b/main']]);
+    unmount();
+    post({ type: OPEN_MESSAGE, href: '/b/main' });
+    expect(open).toHaveBeenCalledTimes(2);
   });
 });

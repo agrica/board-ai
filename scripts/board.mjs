@@ -15,6 +15,7 @@ import { runBridge } from './lib/bridge.mjs';
 import { claudeHook, DEFAULT_BOARD as HOOK_BOARD, HOOK_TIMEOUT_MS, hookSettings } from './lib/claude-hook.mjs';
 import { cliPrefix, missingFiles, shellWords } from './lib/invocation.mjs';
 import { claudeSettingsPaths, desktopConfigPath, runClaude, setup } from './lib/setup.mjs';
+import { windowsTask } from './lib/windows-task.mjs';
 import { listTemplates, loadTemplate } from './lib/templates.mjs';
 import { EXPORT_FORMATS, exportUrl, fetchExport, importPatch } from './lib/transfer.mjs';
 
@@ -48,6 +49,10 @@ export const USAGE = `Usage: board <command> [options]
   setup [--desktop] [--check] [--remove] [--dry-run] [--force]
                                               Register this board's MCP server in Claude Code (user scope)
                                               and, with --desktop, in Claude Desktop (through mcp-bridge)
+  setup --windows [--check] [--remove] [--dry-run] [--force]
+                                              Windows only: a scheduled task of the current user (no admin
+                                              rights) that starts the board at logon, hidden, without opening
+                                              the browser; --check shows what it runs
   mcp-bridge [--url <mcp url>]                stdio MCP server relaying to the HTTP endpoint (for Claude Desktop)
   backup [--out <folder>] [--with-history]    Copy boards, sources.json and (optionally) the history to a folder
   restore-backup <folder> [--force] [--with-sources]
@@ -621,6 +626,22 @@ async function command({ positional, flags }, io) {
     case 'setup': {
       if (flags.check && flags.remove) throw new CliError('Use --check or --remove, not both.', 2);
       const action = flags.check ? 'check' : flags.remove ? 'remove' : 'add';
+      if (flags.windows) {
+        if ((io.platform ?? process.platform) !== 'win32') throw new CliError('board setup --windows only works on Windows: it creates a Windows scheduled task.', 2);
+        if (flags.desktop) throw new CliError('Use --windows or --desktop, not both: run board setup --windows on its own.', 2);
+        const result = await windowsTask({
+          action,
+          node: io.node ?? process.execPath,
+          cli: io.cli ?? fileURLToPath(import.meta.url),
+          env: io.env,
+          force: flags.force === true,
+          dryRun: flags['dry-run'] === true,
+          ...(io.exists && { exists: io.exists }),
+          ...(io.schtasks && { schtasks: io.schtasks }),
+        });
+        for (const line of result.lines) out(line);
+        return result.ok ? 0 : 1;
+      }
       const url = `${baseUrl(io.env)}/api/mcp`;
       const result = await setup({
         action,

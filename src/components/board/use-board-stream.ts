@@ -35,10 +35,13 @@ const parse = <T,>(event: Event) => JSON.parse((event as MessageEvent<string>).d
  * with a capped exponential backoff. Coming back online or to a visible tab retries a dead stream at once,
  * since the server may have come back while the backoff, or the given-up state, was waiting.
  *
+ * With `pauseWhenHidden` (a desktop wallpaper, paused while an app is fullscreen) the stream is closed whenever the
+ * page is hidden and reopened, with a fresh snapshot, once it is visible again.
+ *
  * It also carries the card acknowledgements ("feedback", the full list each time), and keeps the last board seen
  * in IndexedDB: a page opened while the server is down shows that copy. `offlineSince` dates the outage.
  */
-export function useBoardStream(id: string, initial: BoardT | null, initialFailure: string | null, isWall = false) {
+export function useBoardStream(id: string, initial: BoardT | null, initialFailure: string | null, isWall = false, pauseWhenHidden = false) {
   const [board, setBoard] = useState<BoardT | null>(initial);
   const [failure, setFailure] = useState<string | null>(initialFailure);
   const [live, setLive] = useState<Live>('connecting');
@@ -125,8 +128,16 @@ export function useBoardStream(id: string, initial: BoardT | null, initialFailur
     };
 
     const revive = () => {
+      if (document.visibilityState === 'hidden') {
+        // Closed, not left to the browser: a suspended page can wake up holding a connection that died meanwhile.
+        if (pauseWhenHidden) {
+          clearTimeout(timer);
+          source.close();
+        }
+        return;
+      }
       // A stream the browser is still retrying, or one that works, is left alone.
-      if (document.visibilityState === 'hidden' || source.readyState !== EventSource.CLOSED) return;
+      if (source.readyState !== EventSource.CLOSED) return;
       clearTimeout(timer);
       failures = 0;
       setLive('connecting');
@@ -145,7 +156,7 @@ export function useBoardStream(id: string, initial: BoardT | null, initialFailur
       document.removeEventListener('visibilitychange', revive);
       source.close();
     };
-  }, [id, isWall]);
+  }, [id, isWall, pauseWhenHidden]);
 
   return { board, failure, live, acks, offlineSince };
 }

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CYCLE_DEFAULT_S, IDLE_CURSOR_ATTRIBUTE, IDLE_CURSOR_MS, cycleHref, nextInCycle, readCycle, useCycle, useFullscreen, useIdleCursor, useWakeLock } from './use-wall';
+import { CYCLE_DEFAULT_S, DESKTOP_ATTRIBUTE, IDLE_CURSOR_ATTRIBUTE, IDLE_CURSOR_MS, cycleHref, nextInCycle, readCycle, useCycle, useDesktopMode, useFullscreen, useIdleCursor, useWakeLock } from './use-wall';
 
 afterEach(() => {
   cleanup();
@@ -167,5 +167,58 @@ describe('useIdleCursor', () => {
     renderHook(() => useIdleCursor(false));
     vi.advanceTimersByTime(IDLE_CURSOR_MS * 2);
     expect(document.documentElement.hasAttribute(IDLE_CURSOR_ATTRIBUTE)).toBe(false);
+  });
+});
+
+function link(href: string) {
+  const a = document.createElement('a');
+  a.href = href;
+  const inner = document.createElement('span');
+  a.append(inner);
+  document.body.append(a);
+  return { a, inner };
+}
+
+describe('desktop mode', () => {
+  it('marks the page and keeps links and forms from navigating the wallpaper away', () => {
+    const { a, inner } = link('https://example.com/');
+    const form = document.createElement('form');
+    document.body.append(form);
+    const reached = vi.fn<() => void>();
+    a.addEventListener('click', reached);
+    const { unmount } = renderHook(() => useDesktopMode(true));
+    expect(document.documentElement.hasAttribute(DESKTOP_ATTRIBUTE)).toBe(true);
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    inner.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(reached).not.toHaveBeenCalled();
+    const middle = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
+    a.dispatchEvent(middle);
+    expect(middle.defaultPrevented).toBe(true);
+    const submit = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(submit);
+    expect(submit.defaultPrevented).toBe(true);
+
+    // Anything but a link still gets its clicks (tabs, quiz answers).
+    const button = document.createElement('button');
+    document.body.append(button);
+    const plain = new MouseEvent('click', { bubbles: true, cancelable: true });
+    button.dispatchEvent(plain);
+    expect(plain.defaultPrevented).toBe(false);
+
+    unmount();
+    expect(document.documentElement.hasAttribute(DESKTOP_ATTRIBUTE)).toBe(false);
+    const after = new MouseEvent('click', { bubbles: true, cancelable: true });
+    inner.dispatchEvent(after);
+    expect(reached).toHaveBeenCalledTimes(1);
+    a.remove();
+    form.remove();
+    button.remove();
+  });
+
+  it('does nothing when inactive', () => {
+    renderHook(() => useDesktopMode(false));
+    expect(document.documentElement.hasAttribute(DESKTOP_ATTRIBUTE)).toBe(false);
   });
 });

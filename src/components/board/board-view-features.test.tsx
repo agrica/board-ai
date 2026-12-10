@@ -260,7 +260,7 @@ describe('desktop notifications', () => {
     expect(FakeNotification.sent.map((n) => n.title)).toEqual(['Projet : erreur']);
     vi.spyOn(window, 'focus').mockImplementation(() => {});
     FakeNotification.sent[0]?.dispatchEvent(new Event('click'));
-    expect(router.replace).toHaveBeenCalledWith('/b/main?only=issues');
+    expect(router.replace).toHaveBeenCalledWith('/b/main?only=issues#card-db');
   });
 
   it('shows a blocked permission', () => {

@@ -360,6 +360,97 @@ describe('tab title', () => {
   });
 });
 
+describe('desktop mode', () => {
+  const sectioned: BoardT = { ...board, cards: [...board.cards, kpi('later-kpi', 'Plus tard KPI', { section: 'later' })] };
+
+  it('shows a compact read-only header: no navigation, filters, fullscreen or notifications', () => {
+    render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1' }} />);
+    expect(screen.getByRole('heading', { level: 1, name: 'Projet' })).toBeTruthy();
+    expect(screen.queryByText('Board AI')).toBeNull();
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Plein écran' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /notif/i })).toBeNull();
+    expect(document.documentElement.hasAttribute('data-desktop')).toBe(true);
+    // The user's desktop pointer is never hidden.
+    expect(document.documentElement.hasAttribute('data-idle-cursor')).toBe(false);
+  });
+
+  it('takes no screen wake lock', () => {
+    const request = vi.fn<() => Promise<{ release: () => Promise<void> }>>(async () => ({ release: async () => {} }));
+    Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request } });
+    try {
+      render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1' }} />);
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      delete (navigator as { wakeLock?: unknown }).wakeLock;
+    }
+  });
+
+  it('removes its marker when it unmounts', () => {
+    const { unmount } = render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1' }} />);
+    unmount();
+    expect(document.documentElement.hasAttribute('data-desktop')).toBe(false);
+  });
+
+  it('shows one section per screen, or the listed cards', () => {
+    render(<BoardView id="main" initial={sectioned} initialFailure={null} params={{ desktop: '1', section: 'later' }} />);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Plus tard']);
+    expect(screen.queryByText('Bienvenue')).toBeNull();
+    cleanup();
+    render(<BoardView id="main" initial={sectioned} initialFailure={null} params={{ desktop: '1', cards: 'alert' }} />);
+    expect(screen.getByText('Bienvenue')).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+  });
+
+  it('gives way to wall mode when both are asked for', () => {
+    render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1', wall: '1' }} />);
+    expect(screen.getByRole('button', { name: 'Plein écran' })).toBeTruthy();
+    expect(document.documentElement.hasAttribute('data-desktop')).toBe(false);
+  });
+
+  it('closes its stream while hidden and reopens it, with a fresh snapshot, once visible', async () => {
+    vi.useFakeTimers();
+    render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1' }} />);
+    await act(async () => FakeEventSource.last().open());
+    await act(async () => setVisibility('hidden'));
+    expect(FakeEventSource.openCount()).toBe(0);
+    // Hidden for a long time: nothing reconnects behind the user's fullscreen app, and no offline banner is due.
+    await act(async () => vi.advanceTimersByTime(RETRY_MAX_MS * 4));
+    expect(FakeEventSource.instances).toHaveLength(1);
+
+    await act(async () => setVisibility('visible'));
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(FakeEventSource.openCount()).toBe(1);
+    expect(screen.getByText('Connexion…')).toBeTruthy();
+    expect(screen.queryByText(/Hors ligne depuis/)).toBeNull();
+    await act(async () => {
+      FakeEventSource.last().open();
+      FakeEventSource.last().emit('board', { ...board, title: 'Projet à jour', version: 9 });
+    });
+    expect(screen.getByRole('heading', { level: 1, name: 'Projet à jour' })).toBeTruthy();
+    expect(screen.getByText('En direct')).toBeTruthy();
+  });
+
+  it('drops a pending retry while hidden', async () => {
+    vi.useFakeTimers();
+    render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1' }} />);
+    await act(async () => FakeEventSource.last().fail());
+    await act(async () => setVisibility('hidden'));
+    await act(async () => vi.advanceTimersByTime(RETRY_MAX_MS));
+    expect(FakeEventSource.instances).toHaveLength(1);
+    await act(async () => setVisibility('visible'));
+    expect(FakeEventSource.instances).toHaveLength(2);
+  });
+
+  it('keeps a hidden stream open outside desktop mode', async () => {
+    render(<BoardView id="main" initial={board} initialFailure={null} />);
+    await act(async () => FakeEventSource.last().open());
+    await act(async () => setVisibility('hidden'));
+    expect(FakeEventSource.openCount()).toBe(1);
+  });
+});
+
 describe('wall mode', () => {
   it('shows a compact header without navigation or subtitle', async () => {
     render(<BoardView id="main" initial={board} initialFailure={null} params={{ wall: '1' }} />);

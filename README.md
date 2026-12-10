@@ -243,6 +243,41 @@ Un chemin relatif part du dossier du fichier. Deux espaces, ou un espace et le d
 
 `/b/<id>` et `/api/mcp` restent l'espace par défaut, inchangé. Aucun outil MCP ne peut créer un espace : un modèle ne travaille que dans les dossiers que vous avez listés. Limites actuelles : l'interface complète (filtres, acquittements, réponses aux formulaires, présentation, export depuis la page) n'existe que pour l'espace par défaut ; les sources automatiques, le miroir et les notifications de ressources MCP ne concernent que l'espace par défaut.
 
+## Windows
+
+### Une seule instance
+
+Relancer `board-ai` (ou `npx …/board-ai.tgz`) alors que le board tourne déjà ne démarre pas un second serveur : le lanceur reconnaît le board sur son port, l'ouvre dans le navigateur (ou affiche seulement son adresse avec `--no-open`) puis s'arrête. Si le port est pris par un autre programme, il s'arrête avec un message ; choisissez un autre port avec `--port 3334` (ou la variable `PORT`). Pour démarrer sans navigateur : `board-ai start --no-open` (ou `BOARD_NO_OPEN=1`).
+
+### Démarrer le board à l'ouverture de session
+
+`board setup --windows` crée une tâche planifiée pour votre seul compte Windows, sans droits administrateur : à chaque ouverture de session, le board démarre en arrière-plan, sans fenêtre de console et sans ouvrir le navigateur.
+
+    npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz setup --windows
+
+- `board setup --windows --check` indique si la tâche existe et ce qu'elle lance.
+- `board setup --windows --remove` la supprime (un board déjà démarré continue de tourner).
+- `--dry-run` montre ce qui serait fait ; `--force` remplace une tâche existante différente.
+- Pour démarrer tout de suite sans fermer la session : `schtasks /Run /TN board-ai-<votre nom d'utilisateur>`.
+
+Lancée via npx, la tâche retélécharge la dernière release à chaque ouverture de session ; pour figer une version, lancez `setup --windows` avec `BOARD_RELEASE_URL` pointant vers son archive. Depuis un dossier de release décompressé, la tâche lance `node bin/board-ai.mjs --no-open` de ce dossier : ne le déplacez pas ensuite (`--check` le signale). Depuis un clone git, la commande refuse : il n'y a pas de serveur compilé à lancer.
+
+### Fond d'écran animé (Lively Wallpaper)
+
+Le board peut servir de fond d'écran Windows, mis à jour en direct, avec [Lively Wallpaper](https://www.rocksdanister.com/lively/) (gratuit, Microsoft Store ou GitHub).
+
+1. Lancez le board : il doit tourner pour que le fond d'écran s'affiche (voir la tâche planifiée ci-dessus).
+2. Dans Lively : **Ajouter un fond d'écran** (bouton `+`), puis collez l'adresse `http://127.0.0.1:3333/b/<id>?desktop=1`. Utilisez `127.0.0.1` ou `localhost` : le board refuse toute autre adresse.
+3. Appliquez le fond d'écran à l'écran voulu.
+
+Le mode `?desktop=1` est fait pour un fond d'écran : en lecture seule, sans menus ni filtres, sans notifications, police plus grande, animations coupées. Contrairement au mode mur, l'écran peut se mettre en veille, et un clic sur un lien ne change pas de page. Masquée (Lively en pause pendant une application en plein écran), la page coupe sa connexion et se resynchronise dès qu'elle redevient visible.
+
+**Plusieurs écrans** : un fond d'écran par écran, chacun avec sa partie du board, par `?desktop=1&section=<id-de-section>` ou `?desktop=1&cards=<id1>,<id2>`.
+
+### Installer comme application
+
+Ouvrez http://127.0.0.1:3333 dans Edge ou Chrome, puis cliquez sur « Installer l'application » dans la barre du haut (ou menu du navigateur › Applications › Installer Board AI). Board AI obtient une entrée dans le menu Démarrer, sa propre fenêtre et une icône dans la barre des tâches ; le rouvrir ramène la fenêtre déjà ouverte. Les notifications d'un board deviennent des notifications Windows : un clic ramène la fenêtre sur le board, à la carte concernée. Une fois l'application installée, les liens `web+board://<id>` (par exemple `web+board://main#cpu` pour une carte) ouvrent directement le board dans l'application ; seuls des identifiants valides sont acceptés. Pour désinstaller : menu « … » de la fenêtre › Désinstaller.
+
 ## Sauvegarde
 
 `node scripts/board.mjs backup --with-history` copie les boards, `sources.json` et une copie cohérente de l'historique (`VACUUM INTO`) dans `data/backups/<date>` (ou `--out`), avec un `manifest.json` qui liste versions et sommes de contrôle. `restore-backup <dossier>` vérifie chaque somme et chaque board, n'écrase rien sans `--force` et passe par le serveur : une restauration s'annule depuis l'historique. Elle ne remet que les boards : `sources.json` n'est restauré qu'avec `--with-sources`, et la commande affiche d'abord ce qu'il autorise (dossiers lus, hôtes HTTP, variables d'environnement des secrets, dossier de sauvegarde) pour que vous le relisiez. L'historique lui-même se remet à la main, serveur arrêté (la commande indique le fichier à copier). Pour des sauvegardes régulières sans y penser, utilisez le bloc `backup` de `sources.json`.

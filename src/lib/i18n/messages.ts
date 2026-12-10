@@ -198,6 +198,10 @@ const fr = {
     one: (board: string) => `${board} : erreur`,
     many: (board: string, n: number) => `${board} : ${n} cartes en erreur`,
   },
+  install: {
+    label: "Installer l'application",
+    hint: 'Ouvre Board AI dans sa propre fenêtre, avec une entrée dans le menu Démarrer',
+  },
 };
 
 export type Messages = typeof fr;
@@ -378,6 +382,10 @@ const en: Messages = {
   notification: {
     one: (board: string) => `${board}: error`,
     many: (board: string, n: number) => `${board}: ${n} cards in error`,
+  },
+  install: {
+    label: 'Install app',
+    hint: 'Opens Board AI in its own window, with a Start menu entry',
   },
 };
 

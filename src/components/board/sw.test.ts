@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 /** public/sw.js is a plain script served as is: run it against fake worker globals. */
 const code = readFileSync(fileURLToPath(new URL('../../../public/sw.js', import.meta.url)), 'utf8');
@@ -146,5 +146,60 @@ describe('service worker', () => {
     await sw.lifecycle('install');
     expect(sw.self.skipWaiting).toHaveBeenCalled();
     expect(sw.stores.get('board-ai-shell-v1')?.entries.size).toBe(0);
+  });
+});
+
+type FakeClient = { url: string; focus: Mock<() => Promise<FakeClient>>; navigate: Mock<(url: string) => Promise<FakeClient>>; postMessage: Mock<(message: unknown) => void> };
+
+function windowClient(path: string, { controlled = true } = {}): FakeClient {
+  const client: FakeClient = {
+    url: new URL(path, ORIGIN).href,
+    focus: vi.fn<() => Promise<FakeClient>>(async () => client),
+    navigate: vi.fn<(url: string) => Promise<FakeClient>>(async () => (controlled ? client : Promise.reject(new TypeError('not controlled')))),
+    postMessage: vi.fn<(message: unknown) => void>(),
+  };
+  return client;
+}
+
+/** Runs the worker with a fake clients API and clicks a notification carrying data. */
+async function clickNotification(windows: FakeClient[], data: unknown) {
+  const listeners = new Map<string, Listener>();
+  const openWindow = vi.fn<(url: string) => Promise<null>>(async () => null);
+  const matchAll = vi.fn<(options: unknown) => Promise<FakeClient[]>>(async () => windows);
+  const self = { location: new URL(ORIGIN), addEventListener: (type: string, listener: Listener) => listeners.set(type, listener), clients: { matchAll, openWindow, claim: vi.fn<() => Promise<void>>() } };
+  new Function('self', 'caches', 'fetch', code)(self, {}, vi.fn<() => void>());
+  const close = vi.fn<() => void>();
+  let done: Promise<unknown> = Promise.resolve();
+  listeners.get('notificationclick')?.({ notification: { data, close }, waitUntil: (promise: Promise<unknown>) => (done = promise) });
+  await done;
+  return { openWindow, matchAll, close };
+}
+
+describe('notification clicks', () => {
+  it('focuses a window already on the board and lets the page navigate', async () => {
+    const other = windowClient('/');
+    const board = windowClient('/b/main?q=x');
+    const { openWindow, matchAll, close } = await clickNotification([other, board], { url: '/b/main?only=issues#card-a' });
+    expect(close).toHaveBeenCalled();
+    expect(matchAll).toHaveBeenCalledWith({ type: 'window', includeUncontrolled: true });
+    expect(board.focus).toHaveBeenCalled();
+    expect(board.postMessage).toHaveBeenCalledWith({ type: 'board-ai:open', href: '/b/main?only=issues#card-a' });
+    expect(other.focus).not.toHaveBeenCalled();
+    expect(openWindow).not.toHaveBeenCalled();
+  });
+
+  it('navigates another app window, skipping one the worker does not control', async () => {
+    const stranger = windowClient('/b/x', { controlled: false });
+    const home = windowClient('/');
+    const { openWindow } = await clickNotification([stranger, home], { url: '/b/main?only=issues' });
+    expect(home.navigate).toHaveBeenCalledWith('/b/main?only=issues');
+    expect(openWindow).not.toHaveBeenCalled();
+  });
+
+  it('opens a window when none is open, and never leaves the origin', async () => {
+    expect((await clickNotification([], { url: '/b/main' })).openWindow).toHaveBeenCalledWith('/b/main');
+    expect((await clickNotification([], { url: 'https://example.com/x' })).openWindow).toHaveBeenCalledWith('/');
+    expect((await clickNotification([], { url: '//example.com/x' })).openWindow).toHaveBeenCalledWith('/');
+    expect((await clickNotification([], null)).openWindow).toHaveBeenCalledWith('/');
   });
 });

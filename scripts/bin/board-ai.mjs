@@ -12,6 +12,8 @@ const code = await launch(process.argv.slice(2), {
   err: (text) => process.stderr.write(text),
   exec: execFile,
   fetch: globalThis.fetch,
+  // The start lock (data folder, launcher-<port>.lock) goes with the server process.
+  onExit: (release) => process.on('exit', release),
   // Imported only when needed: "board-ai backup" must not need (or start) the server bundle.
   startServer: () => import(new URL('../server.js', import.meta.url).href),
   runCli: async (argv) => (await import('../board.mjs')).run(argv),

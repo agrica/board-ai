@@ -24,6 +24,7 @@ import { useLocale, useMessages } from '@/lib/i18n/react';
 import { BoardContext, type BoardContextValue, CardSlot, CardTabs } from './card-tabs';
 import { DEFAULT_SPAN } from './card-view';
 import { ExportMenu } from './export-menu';
+import { InstallButton } from './install-button';
 import { ThemeMenu } from './theme-mode';
 import { type Filter, isFiltering, isProblem, matches, MAX_TIMER_MS, readFilter, staleAt, writeFilter } from './filter';
 import { blockSpan, groupOf, toBlocks } from './groups';
@@ -35,7 +36,7 @@ import { useDesktopNotifications } from './use-notify';
 import { presentSlides, readPresent, usePresentation } from './use-present';
 import { useTabs, useTick, WALL_TAB_MS } from './use-tabs';
 import { useTabTitle } from './use-tab-title';
-import { readCycle, useCycle, useFullscreen, useIdleCursor, useWakeLock } from './use-wall';
+import { readCycle, useCycle, useDesktopMode, useFullscreen, useIdleCursor, useWakeLock } from './use-wall';
 
 /** Below this width a 12-column grid leaves cards too narrow for their charts and tables. */
 const MEDIUM_COLUMNS = 6;
@@ -146,10 +147,12 @@ export function useSectionedCards(shown: CardT[]): { loose: CardT[]; bySection: 
 
 /**
  * Query parameters the page passes through: wall mode, rotation, filters, the board this one was opened from,
- * presentation (present, step), embedding (embed, cards, section) and the open tab of each group.
+ * presentation (present, step), embedding (embed, cards, section), desktop wallpaper (desktop) and the open tab of
+ * each group.
  */
 export type BoardViewParams = {
   wall?: string;
+  desktop?: string;
   cycle?: string;
   every?: string;
   only?: string;
@@ -243,10 +246,15 @@ export function BoardView({
   const hiddenLabel = t.hidden;
   const isPresent = params.present === '1';
   const isWall = params.wall === '1' && !isPresent;
-  const isEmbed = params.embed === '1' && !isPresent && !isWall;
+  // A desktop wallpaper (Lively Wallpaper and the like): read-only and calm, it lets the screen sleep, keeps the
+  // user's pointer, and drops its stream while hidden (a fullscreen app pauses the wallpaper).
+  const isDesktop = params.desktop === '1' && !isPresent && !isWall;
+  const isEmbed = params.embed === '1' && !isPresent && !isWall && !isDesktop;
   // Screens nobody interacts with: they keep retrying forever, stay awake and hide the pointer.
   const isUnattended = isWall || isPresent;
-  const { board, failure, live, acks: serverAcks, offlineSince } = useBoardStream(id, initial, initialFailure, isUnattended);
+  // Nothing to answer or toggle there: acknowledgements, prompts and chart controls stay read-only.
+  const isPassive = isUnattended || isDesktop;
+  const { board, failure, live, acks: serverAcks, offlineSince } = useBoardStream(id, initial, initialFailure, isPassive, isDesktop);
   const [filter, setFilter] = useState<Filter>(() => readFilter(params));
   const search = useRef<HTMLInputElement>(null);
   const router = useRouter();
@@ -260,11 +268,13 @@ export function BoardView({
   const fullscreen = useFullscreen();
   useWakeLock(isUnattended);
   useIdleCursor(isUnattended);
+  useDesktopMode(isDesktop);
 
   const { tabs, select: selectTab } = useTabs(params.tabs);
   const rotation = useTick(isWall, WALL_TAB_MS);
   const { acksFor, handlerFor } = useAcks(id, serverAcks);
-  const notify = useDesktopNotifications(id, board, navigate);
+  // A wallpaper never notifies (nor focuses its window on a click): the board's own tab does that.
+  const notify = useDesktopNotifications(id, isDesktop ? null : board, navigate);
 
   const updateFilter = (next: Filter) => {
     setFilter(next);
@@ -275,13 +285,14 @@ export function BoardView({
   };
 
   useHotkeys([
-    { keys: '/', onPress: () => search.current?.focus(), isDisabled: isUnattended || isEmbed },
+    { keys: '/', onPress: () => search.current?.focus(), isDisabled: isPassive || isEmbed },
     { keys: 'f', onPress: fullscreen.toggle, isDisabled: !isUnattended },
   ]);
 
-  // An embed shows a chosen part of the board: the listed cards, or one section.
-  const embedCards = useMemo(() => (isEmbed ? readCardList(params.cards) : null), [isEmbed, params.cards]);
-  const embedSection = isEmbed && params.section && ID_PATTERN.test(params.section) ? params.section : undefined;
+  // An embed or a wallpaper shows a chosen part of the board: the listed cards, or one section (one per screen).
+  const isScoped = isEmbed || isDesktop;
+  const embedCards = useMemo(() => (isScoped ? readCardList(params.cards) : null), [isScoped, params.cards]);
+  const embedSection = isScoped && params.section && ID_PATTERN.test(params.section) ? params.section : undefined;
   const boardCards = board?.cards ?? EMPTY;
   const allCards = useMemo(
     () => (embedCards || embedSection ? boardCards.filter((card) => (!embedCards || embedCards.has(card.id)) && (!embedSection || card.section === embedSection)) : boardCards),
@@ -316,8 +327,8 @@ export function BoardView({
   const isOffline = useAfter((live === 'offline' || live === 'closed') && offlineSince !== undefined, OFFLINE_BANNER_MS);
 
   const context = useMemo<BoardContextValue>(
-    () => ({ board: id, isWall: isUnattended, isOffline, now, tabs, selectTab, rotation, acksFor, handlerFor }),
-    [id, isUnattended, isOffline, now, tabs, selectTab, rotation, acksFor, handlerFor],
+    () => ({ board: id, isWall: isPassive, isOffline, now, tabs, selectTab, rotation, acksFor, handlerFor }),
+    [id, isPassive, isOffline, now, tabs, selectTab, rotation, acksFor, handlerFor],
   );
 
   // A board that exists but cannot be read is not missing: the empty state would wrongly invite creating it.
@@ -398,8 +409,9 @@ export function BoardView({
       />
     );
 
+  const compact = isWall || isEmbed || isDesktop;
   const topNav =
-    isWall || isEmbed ? undefined : (
+    compact ? undefined : (
       <TopNav
         heading={<TopNavHeading heading={title} headingHref={`/b/${id}`} superheading={app.name} superheadingHref="/" />}
         endContent={
@@ -409,13 +421,14 @@ export function BoardView({
             {notifyButton}
             {allCards.length > 0 ? <Button label={t.present} variant="ghost" size="sm" href={`/b/${id}?present=1`} /> : null}
             {allCards.length > 0 ? <ExportMenu board={id} cards={allCards} /> : null}
+            <InstallButton />
             <ThemeMenu />
           </HStack>
         }
       />
     );
 
-  const header = isWall || isEmbed ? (
+  const header = compact ? (
     <HStack gap={4} align="center" justify="between" wrap="wrap">
       <Heading level={1} maxLines={1}>
         {title}
@@ -443,7 +456,7 @@ export function BoardView({
   );
 
   const toolbar =
-    !isWall && !isEmbed && allCards.length > 0 ? (
+    !compact && allCards.length > 0 ? (
       <HStack gap={4} align="center" wrap="wrap">
         <SegmentedControl label={t.shownCards} value={filter.only} onChange={(only) => updateFilter({ ...filter, only: only === 'issues' ? 'issues' : 'all' })}>
           <SegmentedControlItem value="all" label={t.all} />
@@ -468,7 +481,6 @@ export function BoardView({
       </HStack>
     ) : null;
 
-  const compact = isWall || isEmbed;
   return (
     <BoardContext value={context}>
       <AppShell topNav={topNav} height="auto" variant="surface">
@@ -490,7 +502,7 @@ export function BoardView({
           ) : null}
 
           {filtering && allCards.length > 0 && shown.length === 0 ? (
-            <Text color="secondary">{isWall ? hiddenLabel(hidden) : t.noMatch}</Text>
+            <Text color="secondary">{isWall || isDesktop ? hiddenLabel(hidden) : t.noMatch}</Text>
           ) : null}
 
           {loose.length > 0 ? <CardGrid cards={loose} columns={columns} width={width} /> : null}

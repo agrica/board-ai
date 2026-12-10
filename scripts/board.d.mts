@@ -62,6 +62,9 @@ export interface RunOptions {
   /** setup: replaces the claude CLI runner and the Claude Desktop config path. */
   claude?: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string; missing: boolean }>;
   desktopFile?: string;
+  /** setup --windows: replaces the schtasks.exe runner, and process.platform. */
+  schtasks?: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string; missing?: boolean }>;
+  platform?: string;
   /** setup --check: the Claude Code settings files searched for an outdated claude-hook entry. */
   claudeSettingsFiles?: string[];
   /** mcp-bridge: the stream read line by line instead of process.stdin. */

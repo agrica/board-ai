@@ -1,9 +1,30 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 type Async = (...args: unknown[]) => Promise<unknown>;
 type Sync = (...args: unknown[]) => unknown;
-import { dataEnv, launch, nodeSupported, openCommand, parseLauncherArgs, userDataDir, waitForServer } from '../../../scripts/lib/launcher.mjs';
+import {
+  acquireLock,
+  dataEnv,
+  launch,
+  nodeSupported,
+  openCommand,
+  parseLauncherArgs,
+  pidAlive,
+  portBusyMessage,
+  portFree,
+  probeBoard,
+  userDataDir,
+  waitForBoard,
+  waitForServer,
+} from '../../../scripts/lib/launcher.mjs';
+
+const refused = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+const board = { ok: true, status: 200, json: async () => ({ name: 'Board AI' }) };
+const notBoard = { ok: true, status: 200, json: async () => ({ name: 'Something else' }) };
 
 describe('launcher helpers', () => {
   it('checks the Node.js version', () => {
@@ -61,13 +82,24 @@ describe('launcher helpers', () => {
 function deps(overrides: Record<string, unknown> = {}) {
   const out: string[] = [];
   const err: string[] = [];
+  // Nothing listens until startServer runs; then a board-ai answers.
+  let up = false;
   const d = {
     env: {} as Record<string, string>,
     out: (t: string) => out.push(t),
     err: (t: string) => err.push(t),
     exec: vi.fn<Sync>(),
-    fetch: vi.fn<Async>().mockResolvedValue({ status: 200 }),
-    startServer: vi.fn<Async>().mockResolvedValue(undefined),
+    fetch: vi.fn<Async>(async () => {
+      if (!up) throw refused();
+      return board;
+    }),
+    startServer: vi.fn<Async>(async () => {
+      up = true;
+    }),
+    acquireLock: vi.fn<Async>().mockResolvedValue({ held: true, release: vi.fn<() => void>() }),
+    portFree: vi.fn<Async>().mockResolvedValue(true),
+    onExit: vi.fn<Sync>(),
+    sleep: async () => {},
     runCli: vi.fn<Async>().mockResolvedValue(3),
     platform: 'linux',
     home: '/home/u',
@@ -94,7 +126,7 @@ describe('launch', () => {
     await launch(['--port', '4010'], d);
     expect(d.env.PORT).toBe('4010');
     expect(err.join('')).toContain('no xdg-open');
-    const slow = deps({ fetch: vi.fn<Async>().mockRejectedValue(new Error('down')), timeoutMs: 0 });
+    const slow = deps({ fetch: vi.fn<Async>().mockRejectedValue(refused()), timeoutMs: 0 });
     await launch([], slow.d);
     expect(slow.err.join('')).toContain('did not answer');
   });
@@ -140,5 +172,138 @@ describe('launch', () => {
     expect(old.err.join('')).toContain('24.0');
     const bad = deps();
     expect(await launch(['--wat'], bad.d)).toBe(2);
+  });
+});
+
+describe('single instance', () => {
+  it('recognises a board-ai, a free port and another program', async () => {
+    expect(await probeBoard('http://127.0.0.1:1/', { fetch: vi.fn<Async>().mockResolvedValue(board) })).toBe('board');
+    expect(await probeBoard('http://127.0.0.1:1/', { fetch: vi.fn<Async>().mockRejectedValue(refused()) })).toBe('free');
+    expect(await probeBoard('http://127.0.0.1:1/', { fetch: vi.fn<Async>().mockRejectedValue(new Error('timeout')) })).toBe('other');
+    expect(await probeBoard('http://127.0.0.1:1/', { fetch: vi.fn<Async>().mockResolvedValue(notBoard) })).toBe('other');
+    expect(await probeBoard('http://127.0.0.1:1/', { fetch: vi.fn<Async>().mockResolvedValue({ ok: true, json: async () => { throw new Error('html'); } }) })).toBe('other');
+    expect(await probeBoard('http://127.0.0.1:1/', { fetch: vi.fn<Async>().mockResolvedValue({ ok: false, json: async () => ({ name: 'Board AI' }) }) })).toBe('other');
+    const fetch = vi.fn<Async>().mockResolvedValue(board);
+    await probeBoard('http://127.0.0.1:4321/', { fetch });
+    expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4321/manifest.webmanifest');
+  });
+
+  it('waits for a board-ai to come up', async () => {
+    const fetch = vi.fn<Async>().mockRejectedValueOnce(refused()).mockResolvedValue(board);
+    expect(await waitForBoard('http://127.0.0.1:1/', { fetch, sleep: async () => {} })).toBe(true);
+    expect(await waitForBoard('http://127.0.0.1:1/', { fetch: vi.fn<Async>().mockRejectedValue(refused()), timeoutMs: 0, sleep: async () => {} })).toBe(false);
+  });
+
+  it('tells live processes from gone ones', () => {
+    expect(pidAlive(process.pid)).toBe(true);
+    expect(pidAlive(2 ** 30)).toBe(false);
+  });
+
+  it('takes the start lock once, waits on a live owner and takes over a stale one', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'board-lock-'));
+    try {
+      const file = path.join(dir, 'sub', 'launcher-1.lock');
+      const first = await acquireLock(file, { pid: 111, alive: () => true });
+      expect(first.held).toBe(true);
+      expect(await readFile(file, 'utf8')).toBe('111');
+      expect(await acquireLock(file, { pid: 222, alive: () => true })).toEqual({ held: false, owner: 111 });
+      const stale = await acquireLock(file, { pid: 333, alive: () => false });
+      expect(stale.held).toBe(true);
+      expect(await readFile(file, 'utf8')).toBe('333');
+      if (stale.held) {
+        stale.release();
+        stale.release();
+      }
+      await expect(readFile(file, 'utf8')).rejects.toThrow(/ENOENT/);
+      await writeFile(file, 'garbage');
+      expect((await acquireLock(file, { pid: 444, alive: () => true })).held).toBe(true);
+      // Our own pid in the file (a lock left by this same process) is ours to take back.
+      await rm(file);
+      await writeFile(file, '555');
+      expect((await acquireLock(file, { pid: 555, alive: () => true })).held).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('checks whether a port is free', async () => {
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen({ port: 0, host: '127.0.0.1' }, resolve));
+    const { port } = server.address() as net.AddressInfo;
+    try {
+      expect(await portFree(port)).toBe(false);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    expect(await portFree(port)).toBe(true);
+  });
+
+  it('names the busy port and how to pick another, in French and English', () => {
+    const text = portBusyMessage('3333');
+    expect(text).toContain('Le port 3333');
+    expect(text).toContain('Port 3333');
+    expect(text).toContain('--port 3334');
+    expect(portBusyMessage('65535')).toContain('--port 65534');
+  });
+});
+
+describe('launch: one board per port', () => {
+  it('reuses a running board-ai: opens it and exits without starting a server', async () => {
+    const { d, out } = deps({ fetch: vi.fn<Async>().mockResolvedValue(board) });
+    expect(await launch([], d)).toBe(0);
+    expect(d.startServer).not.toHaveBeenCalled();
+    expect(d.acquireLock).not.toHaveBeenCalled();
+    expect(d.exec).toHaveBeenCalledWith('xdg-open', ['http://127.0.0.1:3333/'], expect.any(Function));
+    expect(out.join('')).toContain('already running: http://127.0.0.1:3333/');
+  });
+
+  it('only prints the URL of the running board with --no-open', async () => {
+    const { d, out } = deps({ fetch: vi.fn<Async>().mockResolvedValue(board) });
+    expect(await launch(['--no-open'], d)).toBe(0);
+    expect(d.exec).not.toHaveBeenCalled();
+    expect(out.join('')).toContain('http://127.0.0.1:3333/');
+  });
+
+  it('refuses a port held by another program', async () => {
+    const { d, err } = deps({ fetch: vi.fn<Async>().mockResolvedValue(notBoard) });
+    expect(await launch(['--port', '4020'], d)).toBe(1);
+    expect(d.startServer).not.toHaveBeenCalled();
+    expect(err.join('')).toContain('--port 4021');
+  });
+
+  it('takes the lock, registers its release and keeps it per port in the data folder', async () => {
+    const release = vi.fn<() => void>();
+    const { d } = deps({ acquireLock: vi.fn<Async>().mockResolvedValue({ held: true, release }) });
+    expect(await launch(['--port', '4030', '--no-open'], d)).toBe(0);
+    expect(d.acquireLock).toHaveBeenCalledWith(path.join('/home/u', '.local', 'share', 'board-ai', 'launcher-4030.lock'));
+    expect(d.onExit).toHaveBeenCalledWith(release);
+    expect(d.startServer).toHaveBeenCalled();
+  });
+
+  it('waits for a concurrent launch instead of starting a second server', async () => {
+    const fetch = vi.fn<Async>().mockRejectedValueOnce(refused()).mockRejectedValueOnce(refused()).mockResolvedValue(board);
+    const { d, out } = deps({ fetch, acquireLock: vi.fn<Async>().mockResolvedValue({ held: false, owner: 42 }) });
+    expect(await launch([], d)).toBe(0);
+    expect(d.startServer).not.toHaveBeenCalled();
+    expect(out.join('')).toContain('already running');
+    const stuck = deps({ acquireLock: vi.fn<Async>().mockResolvedValue({ held: false, owner: 42 }), timeoutMs: 0 });
+    expect(await launch([], stuck.d)).toBe(1);
+    expect(stuck.err.join('')).toContain('pid 42');
+    expect(stuck.err.join('')).toContain('launcher-3333.lock');
+    const unknown = deps({ acquireLock: vi.fn<Async>().mockResolvedValue({ held: false }), timeoutMs: 0 });
+    expect(await launch([], unknown.d)).toBe(1);
+    expect(unknown.err.join('')).toContain('pid ?');
+  });
+
+  it('re-probes when the port got taken between the probe and the bind', async () => {
+    const release = vi.fn<() => void>();
+    const fetch = vi.fn<Async>().mockRejectedValueOnce(refused()).mockResolvedValue(board);
+    const raced = deps({ fetch, portFree: vi.fn<Async>().mockResolvedValue(false), acquireLock: vi.fn<Async>().mockResolvedValue({ held: true, release }) });
+    expect(await launch([], raced.d)).toBe(0);
+    expect(release).toHaveBeenCalled();
+    expect(raced.d.startServer).not.toHaveBeenCalled();
+    const taken = deps({ fetch: vi.fn<Async>().mockRejectedValueOnce(refused()).mockResolvedValue(notBoard), portFree: vi.fn<Async>().mockResolvedValue(false) });
+    expect(await launch([], taken.d)).toBe(1);
+    expect(taken.err.join('')).toContain('Port 3333');
   });
 });

@@ -87,6 +87,37 @@ export function useWakeLock(isActive: boolean) {
   }, [isActive]);
 }
 
+/** Set on <html> in desktop mode (?desktop=1); src/app/wall.css enlarges the type and stills animations under it. */
+export const DESKTOP_ATTRIBUTE = 'data-desktop';
+
+/**
+ * Desktop mode: the board shown as a live wallpaper (Lively Wallpaper loads the URL in WebView2). A click that reaches
+ * the wallpaper must not navigate it away, so links do nothing there (no new window either); everything else is
+ * read-only already. The pointer is the user's desktop pointer: it is never hidden, and no screen wake lock is taken.
+ */
+export function useDesktopMode(isActive: boolean) {
+  useEffect(() => {
+    if (!isActive) return;
+    const root = document.documentElement;
+    root.setAttribute(DESKTOP_ATTRIBUTE, '');
+    // Capture phase on the document: runs before React's and Next.js's link handlers, which never see the event.
+    const onLink = (event: Event) => {
+      if (!(event.target instanceof Element) || !event.target.closest('a[href]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const onSubmit = (event: Event) => event.preventDefault();
+    const types = ['click', 'auxclick', 'dragstart'] as const;
+    for (const type of types) document.addEventListener(type, onLink, true);
+    document.addEventListener('submit', onSubmit, true);
+    return () => {
+      for (const type of types) document.removeEventListener(type, onLink, true);
+      document.removeEventListener('submit', onSubmit, true);
+      root.removeAttribute(DESKTOP_ATTRIBUTE);
+    };
+  }, [isActive]);
+}
+
 /** Set on <html> while the pointer is idle; src/app/wall.css hides the cursor on every element under it. */
 export const IDLE_CURSOR_ATTRIBUTE = 'data-idle-cursor';
 

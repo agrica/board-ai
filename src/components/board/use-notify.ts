@@ -74,6 +74,57 @@ export function notifyState(id: string): NotifyState {
   return Notification.permission === 'granted' && readStored(id) ? 'on' : 'off';
 }
 
+/** Where a click on the notification leads: the board's problems, scrolled to the card when there is only one. */
+export function notificationHref(id: string, cards: CardT[]): string {
+  const only = cards.length === 1 ? `#card-${(cards[0] as CardT).id}` : '';
+  return `/b/${id}?only=issues${only}`;
+}
+
+/** Icons Windows can show in a notification (it ignores SVG). */
+export const NOTIFICATION_ICON = '/icons/icon-192.png';
+
+/** The message public/sw.js posts to a window already on the board when its notification is clicked. */
+export const OPEN_MESSAGE = 'board-ai:open';
+
+/** The active service worker registration, if the page has one (production builds; see register-sw.ts). */
+async function activeRegistration(): Promise<ServiceWorkerRegistration | undefined> {
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    return registration?.active ? registration : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Shown through the service worker when there is one: then it is a notification of the installed app (its name and
+ * icon in Windows, kept in the notification center) and a click reaches the worker even after this page object is
+ * gone. Without a worker (development, a refused registration), a page notification does the same while the tab lives.
+ */
+export async function showBoardNotification(
+  title: string,
+  options: { body: string; tag: string; href: string },
+  onPageClick: (href: string) => void,
+): Promise<void> {
+  const { href, ...rest } = options;
+  const full = { ...rest, icon: NOTIFICATION_ICON, badge: NOTIFICATION_ICON, data: { url: href } };
+  const registration = await activeRegistration();
+  if (registration) {
+    try {
+      await registration.showNotification(title, full);
+      return;
+    } catch {
+      // Refused by the worker path (permission revoked meanwhile): the page path below says the same.
+    }
+  }
+  const notification = new Notification(title, full);
+  notification.addEventListener('click', () => {
+    window.focus();
+    onPageClick(href);
+    notification.close();
+  });
+}
+
 /** Someone looking at the board needs no notification about it. */
 const isWatched = () => document.visibilityState === 'visible' && document.hasFocus();
 
@@ -99,13 +150,24 @@ export function useDesktopNotifications(id: string, board: BoardT | null, open: 
     // Read again at send time: the user may have opted out, or come back to the tab, during the burst window.
     if (cards.length === 0 || notifyState(id) !== 'on' || isWatched()) return;
     const { title, body } = notificationText(latest.current.title, cards, latest.current.t);
-    // The tag replaces an older notification of this board still on screen instead of stacking a new one.
-    const notification = new Notification(title, { body, tag: `board-ai-${id}`, icon: '/icon.svg' });
-    notification.addEventListener('click', () => {
-      window.focus();
-      latest.current.open(`/b/${id}?only=issues`);
-      notification.close();
-    });
+    // The tag replaces an older notification of this board still on screen instead of stacking a new one, also
+    // when two windows show the same board and both see the error.
+    void showBoardNotification(title, { body, tag: `board-ai-${id}`, href: notificationHref(id, cards) }, (href) => latest.current.open(href));
+  }, [id]);
+
+  // A click on a notification shown by the worker, while this window is on the board: navigate in place.
+  useEffect(() => {
+    const workers = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;
+    if (!workers) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: unknown; href?: unknown } | null;
+      if (data?.type !== OPEN_MESSAGE || typeof data.href !== 'string') return;
+      if (data.href === `/b/${id}` || data.href.startsWith(`/b/${id}?`) || data.href.startsWith(`/b/${id}#`)) latest.current.open(data.href);
+    };
+    workers.addEventListener('message', onMessage);
+    // Messages from the worker wait in a queue until this is called (or onmessage is set).
+    workers.startMessages?.();
+    return () => workers.removeEventListener('message', onMessage);
   }, [id]);
 
   const cards = board?.cards;

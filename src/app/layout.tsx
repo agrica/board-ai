@@ -1,9 +1,10 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { cookies, headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import { resolveLocale } from '@/lib/i18n/locale';
 import { messagesFor } from '@/lib/i18n/messages';
 import { parseThemeMode, THEME_COOKIE, themeAttribute } from '@/lib/theme';
+import { THEME_COLORS } from './theme-colors';
 import './globals.css';
 import './wall.css';
 import { Providers } from './providers';
@@ -20,8 +21,16 @@ async function requestLocale() {
 
 export async function generateMetadata(): Promise<Metadata> {
   const { app } = messagesFor(await requestLocale());
-  return { title: app.name, description: app.description };
+  return { title: app.name, description: app.description, applicationName: app.name };
 }
+
+/** The installed window's title bar follows the system color scheme, in the Astryx surface colors (see theme-colors.ts). */
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: THEME_COLORS.light },
+    { media: '(prefers-color-scheme: dark)', color: THEME_COLORS.dark },
+  ],
+};
 
 // Reading the request headers makes every page render per request, which gives every page, the 404
 // included, the per-request CSP nonce that src/proxy.ts sets.

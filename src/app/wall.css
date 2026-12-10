@@ -19,3 +19,26 @@
     animation: none !important;
   }
 }
+
+/*
+ * Desktop mode (?desktop=1, useDesktopMode): the board as a live wallpaper, read from across the desk. Every Astryx
+ * size is in rem, so a larger root type scales cards, text and gaps together. Animations and transitions are stilled
+ * (a wallpaper should not move in the corner of the eye), and links, which do nothing there, keep the plain pointer.
+ */
+html[data-desktop] {
+  font-size: 112.5%;
+}
+
+html[data-desktop] *,
+html[data-desktop] *::before,
+html[data-desktop] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-desktop] a[href],
+html[data-desktop] a[href] * {
+  cursor: default !important;
+}

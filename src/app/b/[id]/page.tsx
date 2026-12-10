@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 type SearchParams = Record<string, string | string[] | undefined>;
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<SearchParams> };
 
-const KEYS = ['wall', 'cycle', 'every', 'only', 'q', 'from', 'present', 'step', 'embed', 'cards', 'section'] as const;
+const KEYS = ['wall', 'desktop', 'cycle', 'every', 'only', 'q', 'from', 'present', 'step', 'embed', 'cards', 'section'] as const;
 
 const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
 

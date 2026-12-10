@@ -9,6 +9,7 @@ import { Heading, Text } from '@astryxdesign/core/Text';
 import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
 import { ThemeMenu } from './theme-mode';
+import { InstallButton } from './install-button';
 import { HStack } from '@astryxdesign/core/Layout';
 import { useEffect, useState } from 'react';
 import type { BoardSummary } from '@/lib/board/schema';
@@ -38,6 +39,7 @@ export function HomeView({ initial, workspaces = [] }: { initial: BoardSummary[]
     <AppShell topNav={<TopNav heading={<TopNavHeading heading={app.name} headingHref="/" subheading={app.tagline} />} endContent={
             <HStack gap={4} align="center">
               <LiveIndicator live={live} />
+              <InstallButton />
               <ThemeMenu />
             </HStack>
           } />} height="auto" variant="surface">
