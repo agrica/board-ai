@@ -1,4 +1,4 @@
-//! Finding the "board-ai" command (installed with npm i -g) to start the board from the tray.
+//! How to start the board: the installed "board-ai" command (npm i -g), else npx on the GitHub release tarball.
 
 use std::path::{Path, PathBuf};
 
@@ -34,15 +34,74 @@ pub fn find_on_path(
         .find(|candidate| exists(candidate))
 }
 
-/// The board-ai command of this machine, if any.
-pub fn board_ai() -> Option<PathBuf> {
+/// The npx package of the newest GitHub release (release.yml attaches it under this fixed name).
+pub const RELEASE_TARBALL: &str =
+    "https://github.com/agrica/board-ai/releases/latest/download/board-ai.tgz";
+
+/// `name` on this machine's PATH, if any.
+fn on_path(name: &str) -> Option<PathBuf> {
     find_on_path(
-        "board-ai",
+        name,
         std::env::var("PATH").ok().as_deref(),
         std::env::var("PATHEXT").ok().as_deref(),
         cfg!(windows),
         |p| p.is_file(),
     )
+}
+
+/// A command line that starts the board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardCommand {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// How the menu names it.
+    pub via: Via,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// The installed board-ai command.
+    Installed,
+    /// npx on the release tarball (downloaded on first use, then from npm's cache).
+    Npx,
+}
+
+impl Via {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Installed => "board-ai",
+            Self::Npx => "npx",
+        }
+    }
+}
+
+/// The installed board-ai first; else npx (Node.js) with the release tarball; else nothing can start the board.
+pub fn board_command(
+    port: u16,
+    board_ai: Option<PathBuf>,
+    npx: Option<PathBuf>,
+) -> Option<BoardCommand> {
+    if let Some(program) = board_ai {
+        return Some(BoardCommand {
+            program,
+            args: start_args(port),
+            via: Via::Installed,
+        });
+    }
+    npx.map(|program| {
+        let mut args = vec!["--yes".to_owned(), RELEASE_TARBALL.to_owned()];
+        args.extend(start_args(port));
+        BoardCommand {
+            program,
+            args,
+            via: Via::Npx,
+        }
+    })
+}
+
+/// What this machine can run to start the board on `port`.
+pub fn find_board_command(port: u16) -> Option<BoardCommand> {
+    board_command(port, on_path("board-ai"), on_path("npx"))
 }
 
 /// The arguments that start the board in the background on `port`, without opening a browser (the
@@ -99,6 +158,35 @@ mod tests {
             Some(PathBuf::from("/usr/local/bin/board-ai"))
         );
         assert_eq!(find_on_path("board-ai", None, None, false, |_| true), None);
+    }
+
+    #[test]
+    fn installed_command_first_then_npx() {
+        let installed = board_command(
+            3400,
+            Some(PathBuf::from("C:/npm/board-ai.cmd")),
+            Some(PathBuf::from("C:/node/npx.cmd")),
+        )
+        .unwrap();
+        assert_eq!(installed.via, Via::Installed);
+        assert_eq!(installed.program, PathBuf::from("C:/npm/board-ai.cmd"));
+        assert_eq!(installed.args, start_args(3400));
+
+        let npx = board_command(3400, None, Some(PathBuf::from("C:/node/npx.cmd"))).unwrap();
+        assert_eq!(npx.via, Via::Npx);
+        assert_eq!(
+            npx.args,
+            [
+                "--yes",
+                RELEASE_TARBALL,
+                "start",
+                "--no-open",
+                "--port",
+                "3400"
+            ]
+        );
+        assert!(RELEASE_TARBALL.starts_with("https://github.com/agrica/board-ai/releases/"));
+        assert_eq!(board_command(3400, None, None), None);
     }
 
     #[test]

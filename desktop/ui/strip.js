@@ -31,6 +31,9 @@ function show(look) {
   more.disabled = look.alpha >= 100;
 }
 
+// The app calls it (Webview::eval) when the look changes from the tray menu.
+window.showLook = show;
+
 function run(command, args) {
   invoke(command, args).then(show, (error) => console.error(command, error));
 }

@@ -5,7 +5,9 @@ mod app;
 mod autostart;
 mod board;
 mod launch;
+mod server;
 mod settings;
+mod updater;
 mod widgets;
 
 fn main() {

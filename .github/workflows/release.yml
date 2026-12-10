@@ -1,10 +1,12 @@
 name: Release
 
 # Push a version tag (git tag v0.2.0 && git push origin v0.2.0) to publish a GitHub release
-# with a ready-to-run archive. Tags are only released when the full CI passes.
+# with a ready-to-run archive and, once that is out, the Windows installer of the desktop app
+# (Board-AI-Setup-<version>.exe). Tags are only released when the full CI passes.
 # Run the workflow by hand to rehearse the whole pipeline as a dry run: CI, build, smoke tests on
 # Linux and Windows, provenance attestation, release notes and npm publish --dry-run; only the
-# GitHub release and the upload to GitHub Packages are skipped.
+# GitHub release, the upload to GitHub Packages and the installer upload are skipped (the installer
+# is still built, installed and uninstalled, and kept as a workflow artifact).
 on:
   push:
     tags: ['v*.*.*']
@@ -220,3 +222,116 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then dry="--dry-run"; else dry=""; fi
           npm publish ./release/board-ai.tgz --ignore-scripts $dry
 
+  # The desktop app's Windows installer (desktop/, Tauri v2, NSIS, per-user: no administrator rights), built
+  # after the existing jobs so a problem here never holds back the server release. No secret and no write
+  # permission: cargo build scripts and the Tauri CLI are third-party code. The version comes from the root
+  # package.json (tauri.conf.json "version" points at it). Unsigned for now (see desktop/README.md,
+  # "Installeur"): SmartScreen warns on first run.
+  desktop-installer:
+    needs: [github-release, npm-publish]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # No cargo cache here either: a cache entry written elsewhere could end up in the installer.
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # The updater is compiled in only when its key pair is set up: the TAURI_SIGNING_PRIVATE_KEY secret
+      # (used by desktop-release to sign) and the TAURI_UPDATER_PUBKEY variable (embedded here). Only
+      # whether the secret exists reaches this job, never its value.
+      - name: Updater public key
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: |
+          if [ "$HAS_KEY" = true ] && [ -n "$PUBKEY" ]; then
+            echo "BOARD_AI_UPDATER_PUBKEY=$PUBKEY" >> "$GITHUB_ENV"
+            echo "updater: enabled"
+          else
+            echo "updater: disabled (TAURI_SIGNING_PRIVATE_KEY secret or TAURI_UPDATER_PUBKEY variable missing)"
+          fi
+      - name: Build the installer
+        working-directory: desktop/src-tauri
+        run: npx --yes @tauri-apps/cli@2.13.0 build --bundles nsis --ci -- --locked
+      - name: Name it after the version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          mkdir -p installer
+          cp "desktop/src-tauri/target/release/bundle/nsis/Board AI_${version}_x64-setup.exe" "installer/Board-AI-Setup-${version}.exe"
+          ls -l installer
+      # Installs silently into a temporary folder (per-user: no elevation prompt on the runner either),
+      # checks the program is there, then uninstalls it silently and checks it is gone.
+      - name: Install and uninstall it
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem installer/Board-AI-Setup-*.exe | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'board-ai-install'
+          Start-Process -Wait -FilePath $setup.FullName -ArgumentList '/S', "/D=$dir"
+          if (-not (Test-Path (Join-Path $dir 'board-ai-desktop.exe'))) { Get-ChildItem $dir; throw 'board-ai-desktop.exe not installed' }
+          Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S'
+          Start-Sleep -Seconds 5
+          if (Test-Path (Join-Path $dir 'board-ai-desktop.exe')) { throw 'still installed after uninstall' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-installer
+          path: installer/Board-AI-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  # Attests the installer, signs it for the updater when the key exists (latest.json, which installed apps
+  # read from releases/latest/download/), and attaches both to the release on a tag. Checks out nothing.
+  desktop-release:
+    needs: desktop-installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-installer
+          path: installer
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: installer/Board-AI-Setup-*.exe
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # tauri signer sign reads the key and its password from these variables and writes <file>.sig.
+      - name: Sign for the updater and write latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          REPO: ${{ github.repository }}
+        run: |
+          cd installer
+          setup=$(ls Board-AI-Setup-*.exe)
+          version=${setup#Board-AI-Setup-}; version=${version%.exe}
+          sha256sum "$setup" > "$setup.sha256"
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "no TAURI_SIGNING_PRIVATE_KEY secret: no latest.json, installed apps get no update"
+            exit 0
+          fi
+          npx --yes @tauri-apps/cli@2.13.0 signer sign "$setup"
+          url="https://github.com/$REPO/releases/download/v$version/$setup"
+          jq -n --arg v "$version" --arg sig "$(cat "$setup.sig")" --arg url "$url" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version: $v, notes: "Board AI \($v)", pub_date: $date, platforms: {"windows-x86_64": {signature: $sig, url: $url}}}' > latest.json
+          cat latest.json
+      - name: Attach to the GitHub release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$GITHUB_REF_NAME" installer/* --clobber
+      - name: Dry run, list what a tag would attach
+        if: github.event_name != 'push'
+        run: ls -l installer

@@ -109,6 +109,20 @@ pub struct Widget {
     /// The card surface's opacity in percent; missing means the style's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha: Option<u8>,
+    /// "Rester sous les fenêtres" for this widget; missing means the global setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below: Option<bool>,
+    /// "Clics traversants": the window ignores the mouse. Only applies to a transparent widget.
+    #[serde(
+        default,
+        rename = "clickThrough",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub click_through: bool,
+    /// The monitor's scale factor in percent when the size was saved (125 for 1.25), to restore the same logical
+    /// size on a monitor whose scale differs. Missing in older files: the size is then used as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<u32>,
 }
 
 impl Widget {
@@ -123,6 +137,31 @@ impl Widget {
             height: None,
             style: Style::Opaque,
             alpha: None,
+            below: None,
+            click_through: false,
+            scale: None,
+        }
+    }
+
+    /// Stays behind normal windows: the widget's own choice, else the global one.
+    pub fn is_below(&self, global: bool) -> bool {
+        self.below.unwrap_or(global)
+    }
+
+    /// Ignores the mouse: only a transparent widget can (an opaque one would be a dead rectangle).
+    pub fn ignores_cursor(&self) -> bool {
+        self.click_through && self.style == Style::Transparent
+    }
+
+    /// Changes the background style; each style starts from its own default opacity, and only a transparent
+    /// widget keeps click-through.
+    pub fn set_style(&mut self, style: Style) {
+        if self.style != style {
+            self.style = style;
+            self.alpha = None;
+        }
+        if style != Style::Transparent {
+            self.click_through = false;
         }
     }
 
@@ -137,6 +176,88 @@ impl Widget {
             .background()
             .map(|bg| (bg, self.effective_alpha()))
     }
+}
+
+/// The opacity presets of the tray menu: 0, 10 … 100.
+pub fn alpha_presets() -> impl Iterator<Item = u8> {
+    (0..=100).step_by(ALPHA_STEP as usize)
+}
+
+/// A rectangle in physical pixels (a monitor's work area, a widget's frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Rect {
+    fn right(&self) -> i64 {
+        i64::from(self.x) + i64::from(self.width)
+    }
+
+    fn bottom(&self) -> i64 {
+        i64::from(self.y) + i64::from(self.height)
+    }
+
+    fn overlap(&self, other: &Rect) -> (i64, i64) {
+        let w = self.right().min(other.right()) - i64::from(self.x.max(other.x));
+        let h = self.bottom().min(other.bottom()) - i64::from(self.y.max(other.y));
+        (w.max(0), h.max(0))
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && i64::from(x) < self.right() && i64::from(y) < self.bottom()
+    }
+}
+
+/// True when the top of the widget (where its drag strip is) shows on one of the monitors, by at least 48×8
+/// physical pixels: enough to grab it. A widget saved on a monitor that is no longer there fails.
+pub fn is_reachable(frame: Rect, monitors: &[Rect]) -> bool {
+    let top = Rect {
+        height: frame.height.min(24),
+        ..frame
+    };
+    monitors.iter().any(|m| {
+        let (w, h) = top.overlap(m);
+        w >= 48.min(i64::from(frame.width)) && h >= 8.min(i64::from(top.height))
+    })
+}
+
+/// Where a widget that lost its monitor goes: centred on the primary monitor's work area, shifted down and right
+/// by `index` steps so several of them do not land on top of each other, and never past its edges.
+pub fn fallback_position(size: (u32, u32), primary: Rect, index: u32) -> (i32, i32) {
+    let (w, h) = (
+        i64::from(size.0.min(primary.width)),
+        i64::from(size.1.min(primary.height)),
+    );
+    let shift = i64::from(index % 8) * 32;
+    let x = (i64::from(primary.x) + (i64::from(primary.width) - w) / 2 + shift)
+        .min(primary.right() - w);
+    let y = (i64::from(primary.y) + (i64::from(primary.height) - h) / 2 + shift)
+        .min(primary.bottom() - h);
+    (x as i32, y as i32)
+}
+
+/// A saved physical size moved to a monitor with another scale factor, keeping its logical size (what the user
+/// sees). Without a saved scale (older files) the size is kept as it is.
+pub fn rescale(size: (u32, u32), saved_scale: Option<u32>, target_scale: f64) -> (u32, u32) {
+    match saved_scale.filter(|s| *s > 0) {
+        Some(saved) => {
+            let ratio = target_scale * 100.0 / f64::from(saved);
+            (
+                (f64::from(size.0) * ratio).round() as u32,
+                (f64::from(size.1) * ratio).round() as u32,
+            )
+        }
+        None => size,
+    }
+}
+
+/// A scale factor in percent, as saved in widgets.json.
+pub fn scale_percent(scale: f64) -> u32 {
+    (scale * 100.0).round() as u32
 }
 
 /// Every widget ever opened, closed ones included (they keep their place for next time).
@@ -349,6 +470,116 @@ mod tests {
         assert_eq!(step_alpha(0, -1), 0);
         assert_eq!(step_alpha(43, 1), 50);
         assert_eq!(step_alpha(200, -1), 90);
+    }
+
+    #[test]
+    fn layer_and_click_through() {
+        let mut w = Widget::new("a", "b");
+        assert!(!w.is_below(false) && w.is_below(true));
+        w.below = Some(false);
+        assert!(!w.is_below(true), "the widget's own choice wins");
+        w.click_through = true;
+        assert!(
+            !w.ignores_cursor(),
+            "only a transparent widget lets clicks through"
+        );
+        w.set_style(Style::Transparent);
+        w.click_through = true;
+        assert!(w.ignores_cursor());
+        w.alpha = Some(30);
+        w.set_style(Style::Transparent);
+        assert_eq!(w.alpha, Some(30), "same style: opacity kept");
+        w.set_style(Style::Opaque);
+        assert!(!w.click_through && w.alpha.is_none());
+
+        let text = serde_json::to_string(&Widgets {
+            widgets: vec![Widget::new("a", "b")],
+        })
+        .unwrap();
+        assert!(
+            !text.contains("below") && !text.contains("clickThrough") && !text.contains("scale")
+        );
+        let back: Widgets = serde_json::from_str(
+            r#"{"widgets":[{"board":"a","card":"b","below":true,"clickThrough":true,"style":"transparent","scale":150}]}"#,
+        )
+        .unwrap();
+        let w = back.get("a", "b").unwrap();
+        assert!(w.is_below(false) && w.ignores_cursor() && w.scale == Some(150));
+    }
+
+    #[test]
+    fn presets_cover_the_grid() {
+        assert_eq!(
+            alpha_presets().collect::<Vec<_>>(),
+            [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+        );
+    }
+
+    const PRIMARY: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1040,
+    };
+    const LEFT: Rect = Rect {
+        x: -2560,
+        y: -200,
+        width: 2560,
+        height: 1400,
+    };
+
+    #[test]
+    fn widgets_on_a_missing_monitor_are_unreachable() {
+        let on_left = Rect {
+            x: -1200,
+            y: 40,
+            width: 400,
+            height: 300,
+        };
+        assert!(is_reachable(on_left, &[PRIMARY, LEFT]));
+        assert!(!is_reachable(on_left, &[PRIMARY]), "left monitor unplugged");
+        // Straddling the edge with most of the strip still visible: left where it is.
+        let edge = Rect { x: 1800, ..on_left };
+        assert!(is_reachable(edge, &[PRIMARY]));
+        // Only the bottom of the window visible: the strip is off screen.
+        let above = Rect {
+            x: 100,
+            y: -290,
+            ..on_left
+        };
+        assert!(!is_reachable(above, &[PRIMARY]));
+        assert!(!is_reachable(on_left, &[]));
+    }
+
+    #[test]
+    fn fallback_is_centred_on_the_primary_and_fits() {
+        assert_eq!(fallback_position((400, 300), PRIMARY, 0), (760, 370));
+        assert_eq!(fallback_position((400, 300), PRIMARY, 1), (792, 402));
+        let offset = Rect {
+            x: 1920,
+            y: 30,
+            ..PRIMARY
+        };
+        assert_eq!(fallback_position((400, 300), offset, 0), (2680, 400));
+        // Bigger than the monitor: pinned to its top-left corner.
+        assert_eq!(fallback_position((4000, 3000), PRIMARY, 3), (0, 0));
+        let (x, y) = fallback_position((1800, 1000), PRIMARY, 7);
+        assert!(i64::from(x) + 1800 <= 1920 && i64::from(y) + 1000 <= 1040);
+    }
+
+    #[test]
+    fn sizes_keep_their_logical_size_across_scales() {
+        assert_eq!(rescale((600, 450), Some(150), 1.0), (400, 300));
+        assert_eq!(rescale((400, 300), Some(100), 1.25), (500, 375));
+        assert_eq!(rescale((400, 300), Some(125), 1.25), (400, 300));
+        assert_eq!(
+            rescale((400, 300), None, 2.0),
+            (400, 300),
+            "older files: as saved"
+        );
+        assert_eq!(rescale((400, 300), Some(0), 2.0), (400, 300));
+        assert_eq!(scale_percent(1.25), 125);
+        assert_eq!(scale_percent(1.5), 150);
     }
 
     #[test]

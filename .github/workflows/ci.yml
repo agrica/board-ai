@@ -149,12 +149,13 @@ jobs:
             test-results/
           retention-days: 14
 
-  # The Tauri desktop prototype (desktop/, see desktop/README.md): formatting, Clippy and unit tests on
-  # Windows, its only target so far. It runs on pull requests and pushes to main when desktop/ or this
-  # file changed. Deliberately outside "CI OK" and skipped when release.yml calls this workflow (tag
-  # push): a prototype must not block a merge or a release; a red run here is still visible on the PR.
+  # The Tauri desktop app (desktop/, see desktop/README.md): formatting, Clippy and unit tests on Windows,
+  # its only target so far. It runs on pull requests and pushes to main, and does its checks only when
+  # desktop/ or this file changed (otherwise it ends green at once). Part of "CI OK". Skipped when
+  # release.yml calls this workflow (tag push): the release builds the installer itself (desktop-installer),
+  # which compiles the same code; "CI OK" counts that skip as a success.
   desktop:
-    name: Desktop prototype (Windows)
+    name: Desktop app (Windows)
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: windows-latest
     timeout-minutes: 30
@@ -202,17 +203,25 @@ jobs:
   # touching the repo settings, and a skipped or cancelled leg cannot pass for green.
   ci-ok:
     name: CI OK
-    needs: [test, build, package-windows, e2e]
+    needs: [test, build, package-windows, e2e, desktop]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      # The desktop job alone may be skipped (its job-level condition: not on a workflow_call from
+      # release.yml); a skipped job in any other place, a failure or a cancellation fails CI OK.
       - name: Check every required job succeeded
         shell: bash
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          DESKTOP: ${{ needs.desktop.result }}
+          OTHERS: ${{ needs.test.result }} ${{ needs.build.result }} ${{ needs.package-windows.result }} ${{ needs.e2e.result }}
         run: |
           echo "job results: $RESULTS"
-          for r in $RESULTS; do
+          for r in $OTHERS; do
             [ "$r" = success ] || { echo "a required job ended with: $r"; exit 1; }
           done
+          case "$DESKTOP" in
+            success|skipped) ;;
+            *) echo "the desktop job ended with: $DESKTOP"; exit 1 ;;
+          esac

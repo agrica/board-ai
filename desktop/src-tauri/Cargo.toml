@@ -1,7 +1,7 @@
 [package]
 name = "board-ai-desktop"
 version = "0.1.0"
-description = "Board AI desktop companion (Tauri v2 prototype): tray icon and one frameless widget per card"
+description = "Board AI desktop app: tray icon and one frameless widget per card"
 license = "MIT"
 edition = "2024"
 rust-version = "1.92"
@@ -14,6 +14,8 @@ tauri-build = { version = "2", features = [] }
 # "unstable" enables Window::add_child: a widget window holds two webviews, a local drag strip and the remote card.
 tauri = { version = "2.13", features = ["tray-icon", "unstable"] }
 tauri-plugin-single-instance = "2"
+# In-app updates from the GitHub releases (latest.json); only active in builds that embed a public key (src/updater.rs).
+tauri-plugin-updater = "2"
 # Run key of the current user only (see src/autostart.rs); not tauri-plugin-autostart, whose default may write HKLM.
 auto-launch = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -26,6 +28,8 @@ open = "5"
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
+# Ctrl+Break to the board server the app started (src/server.rs).
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [profile.release]
 codegen-units = 1
