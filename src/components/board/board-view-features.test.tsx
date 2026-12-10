@@ -7,6 +7,7 @@ import { installFakeIndexedDB } from '@/test/fake-indexed-db';
 import { BoardView, formatSince, OFFLINE_BANNER_MS, readCardList } from './board-view';
 import { loadBoard, saveBoard } from './offline-cache';
 import { WALL_TAB_MS } from './use-tabs';
+import { readDesktopAlpha, readDesktopBackground } from './use-wall';
 
 const router = vi.hoisted(() => ({ replace: vi.fn<(href: string) => void>() }));
 vi.mock('next/navigation', () => ({ useRouter: () => router }));
@@ -228,6 +229,70 @@ describe('offline', () => {
     const now = new Date('2026-12-10T15:00:00');
     expect(formatSince(new Date('2026-12-10T14:05:00').toISOString(), now)).toBe('14:05');
     expect(formatSince(new Date('2026-12-09T22:30:00').toISOString(), now)).toBe('09/12 22:30');
+  });
+});
+
+describe('desktop widget', () => {
+  it('shows one card alone, without the board title or its section heading', () => {
+    render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1', cards: 'deploy' }} />);
+    expect(screen.getByText('Déploiement')).toBeTruthy();
+    expect(screen.queryByText('Projet')).toBeNull();
+    expect(screen.queryByText('Production')).toBeNull();
+    expect(screen.queryByText('Accueil')).toBeNull();
+  });
+
+  it('keeps the board title when the desktop view lists several cards', () => {
+    render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1', cards: 'deploy,intro' }} />);
+    expect(screen.getByText('Projet')).toBeTruthy();
+  });
+
+  it('fills the window with the card: a full-height shell and a growing body', () => {
+    const { container } = render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1', cards: 'deploy' }} />);
+    const body = screen.getByRole('region', { name: 'Déploiement' });
+    expect(body.style.flexGrow).toBe('1');
+    expect(parseFloat(body.style.minHeight)).toBe(0);
+    expect(container.querySelector('.astryx-app-shell')).toBeTruthy();
+  });
+
+  it('sets the background and surface opacity of a lone card, and removes them on unmount', () => {
+    const root = document.documentElement;
+    const { unmount } = render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1', cards: 'deploy', bg: 'translucent', alpha: '40' }} />);
+    expect(root.getAttribute('data-desktop-bg')).toBe('translucent');
+    expect(root.style.getPropertyValue('--desktop-alpha')).toBe('40%');
+    unmount();
+    expect(root.hasAttribute('data-desktop-bg')).toBe(false);
+    expect(root.style.getPropertyValue('--desktop-alpha')).toBe('');
+  });
+
+  it('leaves the opacity to the style default without ?alpha=', () => {
+    render(<BoardView id="main" initial={board} initialFailure={null} params={{ desktop: '1', cards: 'deploy', bg: 'transparent' }} />);
+    expect(document.documentElement.getAttribute('data-desktop-bg')).toBe('transparent');
+    expect(document.documentElement.style.getPropertyValue('--desktop-alpha')).toBe('');
+  });
+
+  it.each([
+    ['outside desktop mode', { cards: 'deploy', bg: 'transparent', alpha: '20' }],
+    ['with several cards', { desktop: '1', cards: 'deploy,intro', bg: 'transparent', alpha: '20' }],
+    ['for an unknown background', { desktop: '1', cards: 'deploy', bg: 'glass', alpha: '20' }],
+  ])('ignores ?bg= and ?alpha= %s', (_, params) => {
+    render(<BoardView id="main" initial={board} initialFailure={null} params={params} />);
+    expect(document.documentElement.hasAttribute('data-desktop-bg')).toBe(false);
+    expect(document.documentElement.style.getPropertyValue('--desktop-alpha')).toBe('');
+  });
+
+  it('reads only the known backgrounds and clamps the opacity', () => {
+    expect(readDesktopBackground('translucent')).toBe('translucent');
+    expect(readDesktopBackground('transparent')).toBe('transparent');
+    expect(readDesktopBackground('opaque')).toBeUndefined();
+    expect(readDesktopBackground(undefined)).toBeUndefined();
+    expect(readDesktopAlpha('40')).toBe(40);
+    expect(readDesktopAlpha('250')).toBe(100);
+    expect(readDesktopAlpha('-5')).toBe(0);
+    expect(readDesktopAlpha('33.6')).toBe(34);
+    expect(readDesktopAlpha('')).toBeUndefined();
+    expect(readDesktopAlpha('40%')).toBeUndefined();
+    expect(readDesktopAlpha('1e3')).toBeUndefined();
+    expect(readDesktopAlpha(undefined)).toBeUndefined();
   });
 });
 

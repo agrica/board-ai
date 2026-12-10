@@ -38,6 +38,44 @@ html[data-desktop] *::after {
   scroll-behavior: auto !important;
 }
 
+/*
+ * Desktop widget backgrounds (?desktop=1&cards=<one card>&bg=translucent|transparent&alpha=0..100, useDesktopBackground).
+ * The desktop app makes the window see-through ; here the page lets it
+ * show: no page background, and a card surface mixed with transparency at --desktop-alpha (60 % translucent and 0 %
+ * transparent by default, the ?alpha= value when given). Text on a transparent card gets a halo in the surface color,
+ * so it reads on any wallpaper; both follow the light or dark theme through the tokens.
+ */
+html[data-desktop-bg='translucent'] {
+  --desktop-alpha: 60%;
+}
+
+html[data-desktop-bg='transparent'] {
+  --desktop-alpha: 0%;
+}
+
+html[data-desktop-bg],
+html[data-desktop-bg] body,
+html[data-desktop-bg] .astryx-app-shell,
+html[data-desktop-bg] .astryx-layout-content,
+html[data-desktop-bg] main {
+  background: transparent !important;
+}
+
+html[data-desktop-bg] .astryx-card {
+  background: color-mix(in srgb, var(--color-background-card) var(--desktop-alpha), transparent) !important;
+}
+
+html[data-desktop-bg='transparent'] .astryx-card {
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+html[data-desktop-bg='transparent'] body {
+  text-shadow:
+    0 0 2px var(--color-background-card),
+    0 0 6px var(--color-background-card);
+}
+
 html[data-desktop] a[href],
 html[data-desktop] a[href] * {
   cursor: default !important;

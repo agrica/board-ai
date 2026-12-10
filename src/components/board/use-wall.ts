@@ -91,6 +91,41 @@ export function useWakeLock(isActive: boolean) {
 export const DESKTOP_ATTRIBUTE = 'data-desktop';
 
 /**
+ * A desktop widget's background (?bg=, one card in desktop mode only): the window behind the page is see-through
+ * (translucent: blurred by the system; transparent: not at all) and the card surface lets it show. Set on <html> as
+ * data-desktop-bg; src/app/wall.css does the rest.
+ */
+export type DesktopBackground = 'translucent' | 'transparent';
+export const DESKTOP_BG_ATTRIBUTE = 'data-desktop-bg';
+/** The card surface's opacity in percent (?alpha=0..100), as a CSS variable read by src/app/wall.css. */
+export const DESKTOP_ALPHA_VARIABLE = '--desktop-alpha';
+
+/** ?bg=translucent|transparent; anything else (absent, "opaque", a typo) is the ordinary opaque page. */
+export function readDesktopBackground(value: string | undefined): DesktopBackground | undefined {
+  return value === 'translucent' || value === 'transparent' ? value : undefined;
+}
+
+/** ?alpha=: a whole percentage, clamped to 0..100; not a number means the style's own default. */
+export function readDesktopAlpha(value: string | undefined): number | undefined {
+  if (value === undefined || !/^\s*-?\d+(\.\d+)?\s*$/.test(value)) return undefined;
+  return Math.min(100, Math.max(0, Math.round(Number(value))));
+}
+
+/** Applies a widget's background and surface opacity to <html>; an opaque widget (no background) sets nothing. */
+export function useDesktopBackground(background: DesktopBackground | undefined, alpha: number | undefined) {
+  useEffect(() => {
+    if (!background) return;
+    const root = document.documentElement;
+    root.setAttribute(DESKTOP_BG_ATTRIBUTE, background);
+    if (alpha !== undefined) root.style.setProperty(DESKTOP_ALPHA_VARIABLE, `${alpha}%`);
+    return () => {
+      root.removeAttribute(DESKTOP_BG_ATTRIBUTE);
+      root.style.removeProperty(DESKTOP_ALPHA_VARIABLE);
+    };
+  }, [background, alpha]);
+}
+
+/**
  * Desktop mode: the board shown as a live wallpaper (Lively Wallpaper loads the URL in WebView2). A click that reaches
  * the wallpaper must not navigate it away, so links do nothing there (no new window either); everything else is
  * read-only already. The pointer is the user's desktop pointer: it is never hidden, and no screen wake lock is taken.

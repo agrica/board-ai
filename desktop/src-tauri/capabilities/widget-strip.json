@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "widget-strip",
+  "description": "The local drag strip on top of each widget window (ui/strip.html): it may move and close its own window and read or change that widget's background style and opacity, nothing else. No other webview gets a capability: the board pages (remote origin http://127.0.0.1:<port>) and the local offline page have no IPC access at all.",
+  "local": true,
+  "webviews": [
+    "strip-*"
+  ],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "allow-widget-look",
+    "allow-cycle-widget-style",
+    "allow-step-widget-alpha"
+  ]
+}

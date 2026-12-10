@@ -51,10 +51,10 @@ export const BoardContext = createContext<BoardContextValue>({
  * One card with what the board knows about it. `hasAnchor` is false where the grid cell around the card already
  * carries its id="card-<id>" (a duplicate id would make links ambiguous).
  */
-export function CardSlot({ card, hasAnchor = true }: { card: CardT; hasAnchor?: boolean }) {
+export function CardSlot({ card, hasAnchor = true, isFill = false }: { card: CardT; hasAnchor?: boolean; isFill?: boolean }) {
   const { board, isWall, isOffline, acksFor, handlerFor } = useContext(BoardContext);
   // Offline the acknowledge buttons go away (acknowledgements already made still show): a click could not be sent.
-  return <CardView card={card} board={board} isWall={isWall} acks={acksFor(card.id)} onAck={isOffline ? undefined : handlerFor(card.id)} hasAnchor={hasAnchor} />;
+  return <CardView card={card} board={board} isWall={isWall} acks={acksFor(card.id)} onAck={isOffline ? undefined : handlerFor(card.id)} hasAnchor={hasAnchor} isFill={isFill} />;
 }
 
 /** The strip's marker for a tab out of sight that needs attention: the user would not see its problem otherwise. */

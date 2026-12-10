@@ -149,6 +149,55 @@ jobs:
             test-results/
           retention-days: 14
 
+  # The Tauri desktop prototype (desktop/, see desktop/README.md): formatting, Clippy and unit tests on
+  # Windows, its only target so far. It runs on pull requests and pushes to main when desktop/ or this
+  # file changed. Deliberately outside "CI OK" and skipped when release.yml calls this workflow (tag
+  # push): a prototype must not block a merge or a release; a red run here is still visible on the PR.
+  desktop:
+    name: Desktop prototype (Windows)
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # No path filter action: a plain git diff against the PR base (or the previous main) decides.
+      # An unknown base (first push of a branch, force push) runs the checks anyway.
+      - name: Did desktop/ change?
+        id: changes
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then base="origin/$BASE_REF"; else base="$BEFORE"; fi
+          if [ -z "$base" ] || ! git rev-parse --verify --quiet "$base^{commit}" > /dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$base" HEAD -- desktop .github/workflows/ci.yml; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changes.outputs.run == 'true'
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - if: steps.changes.outputs.run == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+      - if: steps.changes.outputs.run == 'true'
+        run: cargo fmt --check
+      - if: steps.changes.outputs.run == 'true'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - if: steps.changes.outputs.run == 'true'
+        run: cargo test --locked
+
   # Branch protection requires only this job: matrix legs can be renamed or added without
   # touching the repo settings, and a skipped or cancelled leg cannot pass for green.
   ci-ok:

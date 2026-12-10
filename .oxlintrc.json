@@ -27,7 +27,8 @@
           "__boardStore",
           "__boardMcp", "__boardMcpFactory", "__boardMcpWorkspaces",
           "__boardSkills",
-          "__row"
+          "__row",
+          "__TAURI__"
         ]
       }
     ],
@@ -56,6 +57,8 @@
     "graft/**",
     "next-env.d.ts",
     "coverage/**",
-    ".tmp/**"
+    ".tmp/**",
+    "desktop/src-tauri/target/**",
+    "desktop/src-tauri/gen/**"
   ]
 }

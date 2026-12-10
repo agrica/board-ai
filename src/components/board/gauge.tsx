@@ -21,7 +21,7 @@ export function gaugeStatus(item: Item): StatusT | undefined {
   return status;
 }
 
-function GaugeItem({ item }: { item: Item }) {
+function GaugeItem({ item, maxHeight }: { item: Item; maxHeight: number }) {
   const t = useMessages().card;
   const f = useFormatters();
   const formatNumber = (v: number) => f.number.format(v);
@@ -36,7 +36,7 @@ function GaugeItem({ item }: { item: Item }) {
   return (
     <VStack gap={1} align="center" style={{ flex: '1 1 0', minWidth: 'calc(var(--spacing-10) * 3)' }}>
       {/* A 2:1 box with the center on its bottom edge: a radius of 200% of recharts' max radius (half the shorter side) fills it exactly. */}
-      <ResponsiveContainer width="100%" aspect={2} maxHeight={GAUGE_MAX_HEIGHT}>
+      <ResponsiveContainer width="100%" aspect={2} maxHeight={maxHeight}>
         <PieChart
           margin={{ top: 0, right: 0, bottom: 0, left: 0 }}
           // Off: the layer makes each gauge an empty Tab stop, with no tooltip to reach and the value already shown as text.
@@ -73,11 +73,12 @@ function GaugeItem({ item }: { item: Item }) {
   );
 }
 
-export function GaugeBody({ content }: { content: Gauge }) {
+/** maxHeight: the arc's largest height (a desktop widget gives the room it has; 120 elsewhere). */
+export function GaugeBody({ content, maxHeight = GAUGE_MAX_HEIGHT }: { content: Gauge; maxHeight?: number }) {
   return (
     <HStack gap={4} wrap="wrap" align="start">
       {content.items.map((item, i) => (
-        <GaugeItem key={i} item={item} />
+        <GaugeItem key={i} item={item} maxHeight={maxHeight} />
       ))}
     </HStack>
   );

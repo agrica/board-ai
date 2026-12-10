@@ -43,7 +43,8 @@ function ticks(min: number, max: number): number[] {
   return out;
 }
 
-export function FigureView({ content, size, label }: { content: Figure; size: keyof typeof HEIGHT; label: string }) {
+/** maxHeight: the drawing's largest height (a desktop widget gives the room it has; the size's height elsewhere). */
+export function FigureView({ content, size, label, maxHeight }: { content: Figure; size: keyof typeof HEIGHT; label: string; maxHeight?: number }) {
   const t = useMessages().card;
   const f = useFormatters();
   const formatNumber = (v: number) => f.number.format(v);
@@ -206,7 +207,7 @@ export function FigureView({ content, size, label }: { content: Figure; size: ke
       preserveAspectRatio="xMidYMid meet"
       role="img"
       aria-label={`${label} : ${summary}`}
-      style={{ maxHeight: HEIGHT[size] * (equalAspect ? 1.5 : 1), display: 'block', overflow: 'hidden' }}
+      style={{ maxHeight: maxHeight ?? HEIGHT[size] * (equalAspect ? 1.5 : 1), display: 'block', overflow: 'hidden' }}
     >
       {geo ? <GeoLayer X={X} Y={Y} plot={plot} regions={regions.map((r) => ({ iso: r.iso, color: markColor(r.color), label: r.label }))} /> : null}
       {background}

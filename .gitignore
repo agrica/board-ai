@@ -13,6 +13,9 @@ coverage/
 /test-results/
 /blob-report/
 release/
+# Tauri desktop prototype: build output and the ACL schemas tauri-build regenerates
+/desktop/src-tauri/target/
+/desktop/src-tauri/gen/
 .claude/
 /graft/
 GEMINI.md

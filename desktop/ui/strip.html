@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <title>Board AI</title>
+    <link rel="stylesheet" href="strip.css" />
+    <script src="strip.js" defer></script>
+  </head>
+  <body>
+    <div id="drag" title="Glisser pour déplacer le widget"></div>
+    <div id="controls">
+      <button id="style" type="button" title="Fond : opaque (cliquer pour changer)" aria-label="Fond : opaque">◼</button>
+      <span id="alpha-group" hidden>
+        <button id="less" type="button" title="Surface plus transparente" aria-label="Surface plus transparente">−</button>
+        <output id="alpha" aria-live="polite" title="Opacité de la surface de la carte">60 %</output>
+        <button id="more" type="button" title="Surface plus opaque" aria-label="Surface plus opaque">+</button>
+      </span>
+      <button id="close" type="button" title="Fermer le widget" aria-label="Fermer le widget">×</button>
+    </div>
+  </body>
+</html>

@@ -16,7 +16,7 @@ import { Timestamp } from '@astryxdesign/core/Timestamp';
 import { Token } from '@astryxdesign/core/Token';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import dynamic from 'next/dynamic';
-import { memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { createContext, memo, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { sameCardContent } from '@/lib/board/equal';
 import type { CardContentT, CardT, StatusT } from '@/lib/board/schema';
 import { useFormatters, useMessages } from '@/lib/i18n/react';
@@ -114,6 +114,44 @@ function Deferred({ height, children }: { height: number; children: ReactNode })
 }
 
 /**
+ * Desktop widget (one card filling its window): the card body takes the height left under the title, and the bodies
+ * that can grow (charts, figures, gauges) draw at that height instead of their size's fixed one.
+ */
+const FillContext = createContext(false);
+
+/** A flex child that takes the height its parent has left, and no more (min-height 0 lets it shrink below its content). */
+const FILL: CSSProperties = { flex: '1 1 0', minHeight: 0 };
+
+/**
+ * The element's own height, followed as it changes. Only used on boxes sized by their parent (FILL with overflow
+ * hidden), never by their content: what is drawn at that height cannot change it, so there is no resize loop.
+ */
+export function useOwnHeight(ref: RefObject<HTMLElement | null>): number {
+  const [height, setHeight] = useState(0);
+  useEffect(() => {
+    const box = ref.current;
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    const measure = () => setHeight(Math.floor(box.clientHeight));
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    measure();
+    return () => observer.disconnect();
+  }, [ref]);
+  return height;
+}
+
+/** Gives its children the height its parent leaves it; draws nothing until that height is known. */
+function FillBox({ children }: { children: (height: number) => ReactNode }) {
+  const ref = useRef<HTMLElement>(null);
+  const height = useOwnHeight(ref);
+  return (
+    <VStack ref={ref} style={{ ...FILL, overflow: 'hidden' }} data-fill-box="">
+      {height > 0 ? <Suspense fallback={<Skeleton height={height} />}>{children(height)}</Suspense> : null}
+    </VStack>
+  );
+}
+
+/**
  * Astryx tables bleed to the edges of the Card around them (negative margins read from the
  * --container-padding-* variables). Inside this scroll box the bleed overflows it instead and
  * draws a useless horizontal scrollbar on every table: the box resets the variables, so the
@@ -134,8 +172,10 @@ function Scroll({ size, label, children }: { size: Size; label: string; children
   const ref = useRef<HTMLDivElement>(null);
   const max = SCROLL_HEIGHT[size];
   const fits = useFitsWithin(ref, max + SCROLL_SLACK);
+  // In a widget the card body itself scrolls, within the window: no second, shorter scroll box inside it.
+  const isFill = useContext(FillContext);
   return (
-    <VStack ref={ref} isScrollable style={{ ...NO_BLEED, maxHeight: fits ? undefined : max }} tabIndex={0} role="region" aria-label={label}>
+    <VStack ref={ref} isScrollable style={{ ...NO_BLEED, maxHeight: fits || isFill ? undefined : max }} tabIndex={0} role="region" aria-label={label}>
       {children}
     </VStack>
   );
@@ -367,6 +407,16 @@ function ChartBody({ content, size, isWall }: { content: Of<'chart'>; size: Size
   const t = useMessages().chart;
   const f = useFormatters();
   const isThinned = (content.kind === 'line' || content.kind === 'area') && content.data.length > DOWNSAMPLE_THRESHOLD;
+  const isFill = useContext(FillContext);
+  if (isFill) {
+    return (
+      <VStack gap={2} style={FILL}>
+        <VisuallyHidden>{chartSummary(content, t, f)}</VisuallyHidden>
+        {hasSeriesToggles(content, isWall) ? <SeriesToggles series={content.series} hidden={hidden} onToggle={toggle} /> : null}
+        <FillBox>{(height) => <ChartView content={content} height={height} isWall={isWall} hidden={hidden} />}</FillBox>
+      </VStack>
+    );
+  }
   return (
     <VStack gap={0}>
       {/* The drawing says little to a screen reader: its figures are spelled out, from the full data. */}
@@ -403,8 +453,13 @@ function AlertBody({ card, content, ctx }: { card: string; content: Of<'alert'>;
 /** Rough heights of the formula and gauge bodies, so their skeletons do not make the card jump when they load. */
 const MATH_HEIGHT = 64;
 
+/** A gauge in a widget: the room its value and label take under the arc, and the smallest arc worth drawing. */
+const GAUGE_TEXT_HEIGHT = 96;
+const GAUGE_MIN_ARC = 48;
+
 function CardBody({ card, ctx }: { card: CardT; ctx: BodyContext }) {
   const size: Size = card.size ?? 'md';
+  const isFill = useContext(FillContext);
   const label = card.title;
   const content = card.content;
   switch (content.type) {
@@ -454,6 +509,7 @@ function CardBody({ card, ctx }: { card: CardT; ctx: BodyContext }) {
         </Deferred>
       );
     case 'gauge':
+      if (isFill) return <FillBox>{(height) => <GaugeBody content={content} maxHeight={Math.max(GAUGE_MIN_ARC, height - GAUGE_TEXT_HEIGHT)} />}</FillBox>;
       return (
         <Deferred height={HEIGHT.sm}>
           <GaugeBody content={content} />
@@ -464,6 +520,7 @@ function CardBody({ card, ctx }: { card: CardT; ctx: BodyContext }) {
     case 'kanban':
       return <KanbanBody content={content} size={size} label={label} />;
     case 'figure':
+      if (isFill) return <FillBox>{(height) => <FigureView content={content} size={size} label={label} maxHeight={height} />}</FillBox>;
       return (
         <Deferred height={HEIGHT[size]}>
           <FigureView content={content} size={size} label={label} />
@@ -494,6 +551,8 @@ export type CardViewProps = {
   onAck?: (item?: string) => void | Promise<boolean>;
   /** Wall mode: a display, so no range slider, series toggles, ack buttons or forms. */
   isWall?: boolean;
+  /** Desktop widget: the card fills its container's height and its body (chart, figure, gauge) takes what is left. */
+  isFill?: boolean;
   /**
    * Whether the card carries its id="card-<id>" anchor (default true). A board that puts the anchor on the grid cell
    * around the card, so a link reaches a card hidden in a tab group, passes false to avoid a duplicate id.
@@ -563,7 +622,7 @@ export function useIsTarget(anchor: string): boolean {
   return isTarget;
 }
 
-function CardViewImpl({ card, board, acks, onAck, isWall = false, hasAnchor = true }: CardViewProps) {
+function CardViewImpl({ card, board, acks, onAck, isWall = false, hasAnchor = true, isFill = false }: CardViewProps) {
   const staleFor = useStaleFor(card.updatedAt, card.staleAfter);
   const isJustUpdated = useJustUpdated(card);
   const anchor = cardAnchor(card.id);
@@ -586,7 +645,7 @@ function CardViewImpl({ card, board, acks, onAck, isWall = false, hasAnchor = tr
       style={{ scrollMarginTop: 'var(--spacing-8)' }}
     >
       <VStack gap={3} height="100%" justify="between">
-        <VStack gap={3}>
+        <VStack gap={3} style={isFill ? FILL : undefined}>
           <HStack gap={2} align="start" justify="between">
             <VStack gap={0.5}>
               <HStack gap={2} align="center">
@@ -603,7 +662,16 @@ function CardViewImpl({ card, board, acks, onAck, isWall = false, hasAnchor = tr
               </Link>
             ) : null}
           </HStack>
-          <CardBody card={card} ctx={ctx} />
+          {isFill ? (
+            // The body scrolls inside the card when it is taller than the window (a long table); a chart never is.
+            <VStack isScrollable style={FILL} tabIndex={0} role="region" aria-label={card.title}>
+              <FillContext value>
+                <CardBody card={card} ctx={ctx} />
+              </FillContext>
+            </VStack>
+          ) : (
+            <CardBody card={card} ctx={ctx} />
+          )}
         </VStack>
         <HStack gap={2} align="center" justify="between">
           {/* The tone dot alone would carry its meaning by color only: its label is repeated here as text. */}

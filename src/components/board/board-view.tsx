@@ -36,7 +36,10 @@ import { useDesktopNotifications } from './use-notify';
 import { presentSlides, readPresent, usePresentation } from './use-present';
 import { useTabs, useTick, WALL_TAB_MS } from './use-tabs';
 import { useTabTitle } from './use-tab-title';
-import { readCycle, useCycle, useDesktopMode, useFullscreen, useIdleCursor, useWakeLock } from './use-wall';
+import { readCycle, readDesktopAlpha, readDesktopBackground, useCycle, useDesktopBackground, useDesktopMode, useFullscreen, useIdleCursor, useWakeLock } from './use-wall';
+
+/** A flex child that takes the height its parent has left, and no more (min-height 0 lets it shrink below its content). */
+const FILL = { flex: '1 1 0', minHeight: 0 } as const;
 
 /** Below this width a 12-column grid leaves cards too narrow for their charts and tables. */
 const MEDIUM_COLUMNS = 6;
@@ -163,6 +166,9 @@ export type BoardViewParams = {
   embed?: string;
   cards?: string;
   section?: string;
+  /** Desktop widget background (translucent, transparent) and card surface opacity (0..100): one card in desktop mode only. */
+  bg?: string;
+  alpha?: string;
   tabs?: Record<string, string>;
 };
 
@@ -293,6 +299,9 @@ export function BoardView({
   const isScoped = isEmbed || isDesktop;
   const embedCards = useMemo(() => (isScoped ? readCardList(params.cards) : null), [isScoped, params.cards]);
   const embedSection = isScoped && params.section && ID_PATTERN.test(params.section) ? params.section : undefined;
+  // A desktop widget: one card per window (the desktop app's widgets), shown alone and filling the window.
+  const isWidget = isDesktop && embedCards?.size === 1;
+  useDesktopBackground(isWidget ? readDesktopBackground(params.bg) : undefined, isWidget ? readDesktopAlpha(params.alpha) : undefined);
   const boardCards = board?.cards ?? EMPTY;
   const allCards = useMemo(
     () => (embedCards || embedSection ? boardCards.filter((card) => (!embedCards || embedCards.has(card.id)) && (!embedSection || card.section === embedSection)) : boardCards),
@@ -390,6 +399,30 @@ export function BoardView({
               </VStack>
             ) : (
               <EmptyState headingLevel={1} title={t.nothingToPresent} description={t.noCardYet} />
+            )}
+          </VStack>
+        </AppShell>
+      </BoardContext>
+    );
+  }
+
+  // A desktop widget (one card per window, ?desktop=1&cards=<one id>): the card alone, without the board's title,
+  // stamp or section heading, filling the window: the page never scrolls, a chart takes the height left in the card
+  // and follows the window as it is resized (the window's size never follows the content, so nothing can loop).
+  if (isWidget) {
+    const card = shown[0];
+    return (
+      <BoardContext value={context}>
+        <AppShell height="fill" variant="surface">
+          <VStack gap={2} padding={2} height="100%">
+            {offlineBanner}
+            {failureBanner}
+            {card ? (
+              <VStack style={FILL}>
+                <CardSlot card={card} hasAnchor={false} isFill />
+              </VStack>
+            ) : (
+              <EmptyState headingLevel={1} title={board ? t.nothingToPresent : t.missing(id)} />
             )}
           </VStack>
         </AppShell>

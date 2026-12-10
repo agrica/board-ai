@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cycle-widget-style"
+description = "Enables the cycle_widget_style command without any pre-configured scope."
+commands.allow = ["cycle_widget_style"]
+
+[[permission]]
+identifier = "deny-cycle-widget-style"
+description = "Denies the cycle_widget_style command without any pre-configured scope."
+commands.deny = ["cycle_widget_style"]

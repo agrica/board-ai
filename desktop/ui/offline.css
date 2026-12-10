@@ -1,0 +1,25 @@
+:root {
+  color-scheme: light dark;
+}
+body {
+  margin: 0;
+  font: 15px/1.5 system-ui, sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+main {
+  max-width: 40rem;
+  margin: 15vh auto;
+  padding: 0 1.5rem;
+}
+pre,
+code {
+  font-family: ui-monospace, Consolas, monospace;
+}
+pre {
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+  background: color-mix(in srgb, CanvasText 8%, Canvas);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
