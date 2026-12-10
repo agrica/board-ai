@@ -76,7 +76,7 @@ describe('MCP endpoint', () => {
     expect(manifest.verified).toBe(true);
     expect(manifest.body).toContain('board_put_cards');
     // One frontmatter, and the id rule quoted exactly as the schema enforces it.
-    expect(manifest.body.match(/^name: /gm) ?? []).toHaveLength(0);
+    expect(manifest.body?.match(/^name: /gm) ?? []).toHaveLength(0);
     expect(manifest.body).toContain(`\`${Id.source}\``);
     const reference = await skills.read(entry!, 'references/card-types.md');
     expect(reference.text).toContain('## kpi');
