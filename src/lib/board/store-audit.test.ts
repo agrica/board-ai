@@ -129,8 +129,16 @@ describe('hand edits and history keys', () => {
     expect(await ctx.store.getBoard('main')).toMatchObject({ version: 4, title: 'Old copy' });
     const onBoard = vi.fn<(board: BoardT | null) => void>();
     ctx.store.subscribe('main', onBoard);
-    await writeFile(path.join(ctx.dir, 'main.json'), JSON.stringify({ ...v1, title: 'Edited' }));
-    await vi.waitFor(() => expect(onBoard).toHaveBeenCalled(), { timeout: 5000 });
+    // The watcher starts lazily with the first read: an edit written before it is up goes unseen, so write again
+    // until the change is reported (the same content each time, so only the first one that is seen counts).
+    const edited = JSON.stringify({ ...v1, title: 'Edited' });
+    await vi.waitFor(
+      async () => {
+        if (!onBoard.mock.calls.length) await writeFile(path.join(ctx.dir, 'main.json'), edited);
+        expect(onBoard).toHaveBeenCalled();
+      },
+      { timeout: 10_000, interval: 500 },
+    );
     const rows = await ctx.store.boardHistory('main');
     expect(rows.map((r) => [r.version, r.title])).toEqual([
       [4, 'Old copy'],

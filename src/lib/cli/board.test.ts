@@ -280,7 +280,8 @@ describe('git hooks (real git)', () => {
     await git('config', 'core.hooksPath', '.git/hooks');
   });
   afterEach(async () => {
-    await rm(repo, { recursive: true, force: true, maxRetries: 5 });
+    // Windows: a git process that just exited can hold the folder for a moment (EBUSY); retry for up to ~3 s.
+    await rm(repo, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
   });
 
   it('reads a snapshot of a real repository, with and without commits', async () => {
