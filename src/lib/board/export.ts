@@ -1,4 +1,5 @@
 import { isProblem } from '@/components/board/filter';
+import { chartColumns } from './chart-shapes';
 import type { BoardT, CardT } from './schema';
 
 /**
@@ -282,7 +283,10 @@ export function cardRows(card: CardT): { headers: string[]; rows: Scalar[][] } |
     case 'table':
       return { headers: c.columns.map((col) => col.header), rows: c.rows.map((row) => c.columns.map((col) => row[col.key])) };
     case 'chart':
-      return { headers: [c.x, ...c.series.map((s) => s.label ?? s.key)], rows: c.data.map((row) => [row[c.x], ...c.series.map((s) => row[s.key])]) };
+    {
+      const columns = chartColumns(c);
+      return { headers: columns.map((col) => col.label), rows: c.data.map((row) => columns.map((col) => row[col.key])) };
+    }
     case 'metadata':
       return { headers: ['label', 'value'], rows: c.items.map((i) => [i.label, i.value]) };
     case 'status':

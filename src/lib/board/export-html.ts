@@ -1,5 +1,6 @@
 import { isStale } from '@/components/board/filter';
 import { formatDuration, formatNumber, formatPercent, SERIES_COLORS, STATUS_COLOR, STATUS_LABEL, TONE_LABEL } from '@/components/board/status';
+import { chartColumns } from './chart-shapes';
 import { selectCards } from './export';
 import { chartSvg, figureSvg, gaugeSvg, sparklineSvg } from './export-svg';
 import { esc, inline, link, markdown, math } from './html-text';
@@ -154,8 +155,11 @@ export function cardHtml(card: CardT): string {
           )
         : '<p class="muted">Aucune ligne.</p>';
     case 'chart': {
-      const rows = c.data.map((row) => [esc(row[c.x] ?? ''), ...c.series.map((s) => value(row[s.key]))]);
-      return '<figure>' + chartSvg(c, card.title) + '</figure><details><summary>Données (' + c.data.length + ')</summary>' + dataTable([c.x, ...c.series.map((s) => s.label ?? s.key)], rows) + '</details>';
+      const columns = chartColumns(c);
+      const rows = c.data.map((row) => columns.map((col, i) => (i === 0 ? esc(row[col.key] ?? '') : value(row[col.key]))));
+      // Kinds with no static drawing (scatter, radar, hierarchies, flows) show their data at once.
+      const svg = chartSvg(c, card.title);
+      return (svg ? '<figure>' + svg + '</figure><details>' : '<details open>') + '<summary>Données (' + c.data.length + ')</summary>' + dataTable(columns.map((col) => col.label), rows) + '</details>';
     }
     case 'metadata':
       return '<dl class="meta">' + c.items.map((i) => '<dt>' + esc(i.label) + '</dt><dd>' + esc(i.value) + '</dd>').join('') + '</dl>';

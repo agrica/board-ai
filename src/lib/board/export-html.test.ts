@@ -111,6 +111,15 @@ describe('cardHtml', () => {
     const same = cardHtml(card('g', { type: 'chart', kind: 'line', x: 'd', series: [{ key: 'v' }], data: [{ d: 'a', v: 2 }, { d: 'b', v: 2 }] }));
     expect(same).toContain('<polyline');
     expect(cardHtml(card('e', { type: 'chart', kind: 'line', x: 'd', series: [{ key: 'v' }], data: [] }))).toContain('Données (0)');
+    const composed = cardHtml(card('m', { type: 'chart', kind: 'composed', x: 'd', stacked: true, series: [{ key: 'v', type: 'bar' }, { key: 'w', type: 'area' }, { key: 'u' }], data: [{ d: 'a', v: 1, w: 2, u: 3 }, { d: 'b', v: 2, w: 1, u: 4 }] }));
+    expect(composed).toContain('<rect');
+    expect(composed).toContain('<polygon');
+    expect(composed).toContain('<polyline');
+    // Kinds with no static drawing show their data, with the flow target column, open.
+    const flows = cardHtml(card('s', { type: 'chart', kind: 'sankey', x: 'from', targetKey: 'to', series: [{ key: 'v', label: 'Montant' }], data: [{ from: 'A', to: 'B', v: 1200 }] }));
+    expect(flows).not.toContain('<svg');
+    expect(flows).toContain('<details open>');
+    expect(flows).toMatch(/to<\/th>.*Montant/s);
   });
 
   it('draws figures and maps as SVG', () => {

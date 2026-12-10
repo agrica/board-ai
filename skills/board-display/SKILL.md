@@ -94,7 +94,7 @@ Prompts (slash commands in clients that show them): `board-repo`, `board-pr-revi
 | `list` | short items, links | `items`: {label, description, meta, status, href}, `ordered` |
 | `kanban` | work items by stage | `columns` (2-6): {id, label, status}, `items`: {label, column, description, meta, status, href} |
 | `tree` | hierarchy | `nodes`: {id, parent, label, meta, status, href, isOpen} |
-| `chart` | trends, comparisons | `kind` line/area/bar/pie, `x`, `series` {key, label, hidden}, `data`, `stacked`, `unit`, `annotations`, `yDomain`, `zoom` |
+| `chart` | trends, comparisons, shares, hierarchies, flows | `kind` line/area/bar/composed/scatter/radar/radialBar/pie/funnel/treemap/sunburst/sankey, `x`, `series` {key, label, hidden, type}, `data`, `stacked`, `horizontal`, `sizeKey`, `parentKey`, `targetKey`, `unit`, `annotations`, `yDomain`, `zoom` |
 | `timeline` | events, steps, plans | `events`: {time, label, description, status, start, end, lane}, `scale` list/time |
 | `log` | streaming output | `lines`: {text, level debug/info/warn/error, time}, `follow` |
 | `metadata` | key/value facts | `items`: {label, value}, `columns` |

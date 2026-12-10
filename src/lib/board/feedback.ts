@@ -50,7 +50,7 @@ function statements(): Statements {
     clear: db.prepare('DELETE FROM board_feedback WHERE board = ?'),
     remove: db.prepare('DELETE FROM board_feedback WHERE board = ? AND card = ? AND item = ?'),
     trim: db.prepare(
-      // Plain "?" only: node:sqlite on Node 22.13 fails numbered parameters (?1) with "column index out of range".
+      // Plain "?" only: some node:sqlite releases fail numbered parameters (?1) with "column index out of range".
       'DELETE FROM board_feedback WHERE board = ? AND rowid IN (SELECT rowid FROM board_feedback WHERE board = ? ORDER BY at DESC LIMIT -1 OFFSET ?)',
     ),
   };

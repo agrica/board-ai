@@ -2,6 +2,7 @@ import countries from '@/components/board/geo-countries.json';
 import { projectLat } from '@/components/board/geo';
 import { formatCompact, markColor, SERIES_COLORS, STATUS_COLOR } from '@/components/board/status';
 import { figureBounds, type CardT } from './schema';
+import { isCartesian } from './chart-shapes';
 import { esc } from './html-text';
 
 /**
@@ -105,10 +106,18 @@ function pie(c: Content<'chart'>, label: string): string {
   return svg + legend(slices.map((s) => ({ label: s.name, color: s.color, extra: total ? Math.round((s.value / total) * 1000) / 10 + ' %' : undefined })));
 }
 
-/** A line, area or bar chart (or a pie) as SVG with its legend; hidden series stay out, as on the board. */
+/**
+ * A line, area, bar or composed chart (or a pie) as SVG with its legend; hidden series stay out, as on the board.
+ * Other kinds have no static drawing: '' (the export shows their data table instead). Horizontal bars are drawn upright.
+ */
 export function chartSvg(c: Content<'chart'>, label: string): string {
   if (c.kind === 'pie') return pie(c, label);
-  const series = c.series.map((s, i) => ({ ...s, color: SERIES_COLORS[i % SERIES_COLORS.length]! })).filter((s) => !s.hidden);
+  if (!isCartesian(c.kind)) return '';
+  // How each series is drawn: a composed chart says so per series (line by default).
+  const markOf = (s: { type?: 'line' | 'area' | 'bar' }) => (c.kind === 'composed' ? (s.type ?? 'line') : (c.kind as 'line' | 'area' | 'bar'));
+  const series = c.series.map((s, i) => ({ ...s, mark: markOf(s), color: SERIES_COLORS[i % SERIES_COLORS.length]! })).filter((s) => !s.hidden);
+  const bars = series.filter((s) => s.mark === 'bar');
+  const isBand = bars.length > 0;
   const keys = series.map((s) => s.key);
   const [lo, hi] = chartDomain(c, keys);
   const n = c.data.length;
@@ -117,7 +126,7 @@ export function chartSvg(c: Content<'chart'>, label: string): string {
   const band = n > 0 ? plotW / n : plotW;
   // Text sizes are in SVG units (font-size on the root), so labels scale with the drawing like the marks.
   // Bars sit in the middle of their band; lines and areas run edge to edge.
-  const X = (i: number) => PAD.left + (c.kind === 'bar' ? band * (i + 0.5) : n > 1 ? (plotW * i) / (n - 1) : plotW / 2);
+  const X = (i: number) => PAD.left + (isBand ? band * (i + 0.5) : n > 1 ? (plotW * i) / (n - 1) : plotW / 2);
   const Y = (v: number) => PAD.top + plotH - ((Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo)) * plotH;
   const parts: string[] = [];
   const step = niceStep(hi - lo);
@@ -145,7 +154,7 @@ export function chartSvg(c: Content<'chart'>, label: string): string {
       const i1 = indexOf(a.from);
       const i2 = indexOf(a.to);
       if (i1 >= 0 && i2 >= 0) {
-        const half = c.kind === 'bar' ? band / 2 : 0;
+        const half = isBand ? band / 2 : 0;
         const x1 = X(Math.min(i1, i2)) - half;
         const x2 = X(Math.max(i1, i2)) + half;
         parts.push('<rect x="' + n2(x1) + '" width="' + n2(x2 - x1) + '" y="' + PAD.top + '" height="' + plotH + '" fill="' + color + '" fill-opacity="0.12"/>');
@@ -153,13 +162,13 @@ export function chartSvg(c: Content<'chart'>, label: string): string {
     }
   }
   const base = Y(Math.max(lo, Math.min(hi, 0)));
-  if (c.kind === 'bar') {
-    const groups = c.stacked ? 1 : Math.max(1, series.length);
+  if (isBand) {
+    const groups = c.stacked ? 1 : Math.max(1, bars.length);
     const barW = (band * 0.8) / groups;
     c.data.forEach((row, i) => {
       let pos = 0;
       let neg = 0;
-      series.forEach((s, j) => {
+      bars.forEach((s, j) => {
         const v = num(row[s.key]);
         if (v === null) return;
         let from = 0;
@@ -174,20 +183,24 @@ export function chartSvg(c: Content<'chart'>, label: string): string {
         parts.push('<rect x="' + n2(x) + '" width="' + n2(Math.max(1, barW - 1)) + '" y="' + n2(Math.min(yA, yB)) + '" height="' + n2(Math.abs(yB - yA)) + '" fill="' + s.color + '"><title>' + esc(String(row[c.x] ?? '') + ' · ' + (s.label ?? s.key) + ' : ' + v) + '</title></rect>');
       });
     });
-  } else {
+  }
+  {
     const below = Array.from({ length: n }, () => 0);
     for (const s of series) {
+      if (s.mark === 'bar') continue;
+      const isArea = s.mark === 'area';
+      const stackArea = c.stacked === true && isArea;
       const points: [number, number, number][] = [];
       c.data.forEach((row, i) => {
         const v = num(row[s.key]);
         if (v === null) return;
-        const from = c.stacked && c.kind === 'area' ? below[i]! : 0;
-        if (c.stacked && c.kind === 'area') below[i] = from + v;
-        points.push([X(i), Y(from + v), c.stacked && c.kind === 'area' ? Y(from) : base]);
+        const from = stackArea ? below[i]! : 0;
+        if (stackArea) below[i] = from + v;
+        points.push([X(i), Y(from + v), stackArea ? Y(from) : base]);
       });
       if (!points.length) continue;
       const line = points.map(([x, y]) => n2(x) + ',' + n2(y)).join(' ');
-      if (c.kind === 'area') {
+      if (isArea) {
         const back = points.toReversed().map(([x, , b]) => n2(x) + ',' + n2(b)).join(' ');
         parts.push('<polygon points="' + line + ' ' + back + '" fill="' + s.color + '" fill-opacity="0.25"/>');
       }

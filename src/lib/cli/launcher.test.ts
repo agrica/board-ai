@@ -7,10 +7,10 @@ import { dataEnv, launch, nodeSupported, openCommand, parseLauncherArgs, userDat
 
 describe('launcher helpers', () => {
   it('checks the Node.js version', () => {
-    expect(nodeSupported('22.13.0')).toBe(true);
-    expect(nodeSupported('22.12.9')).toBe(false);
-    expect(nodeSupported('23.0.0')).toBe(true);
-    expect(nodeSupported('20.19.0')).toBe(false);
+    expect(nodeSupported('24.0.0')).toBe(true);
+    expect(nodeSupported('23.11.0')).toBe(false);
+    expect(nodeSupported('26.1.0')).toBe(true);
+    expect(nodeSupported('22.13.0')).toBe(false);
     expect(nodeSupported()).toBe(true);
   });
 
@@ -125,7 +125,7 @@ describe('launch', () => {
     expect(dir.out.join('')).toContain(path.join('.local', 'share', 'board-ai'));
     const old = deps({ nodeVersion: '20.0.0' });
     expect(await launch([], old.d)).toBe(1);
-    expect(old.err.join('')).toContain('22.13');
+    expect(old.err.join('')).toContain('24.0');
     const bad = deps();
     expect(await launch(['--wat'], bad.d)).toBe(2);
   });

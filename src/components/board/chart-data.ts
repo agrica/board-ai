@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import { isSingleSeries } from '@/lib/board/chart-shapes';
 import type { ChartContent } from '@/lib/board/schema';
 import { formatNumber } from './status';
 
@@ -119,7 +120,21 @@ export function overviewIndices(data: readonly Row[], overview: readonly Row[], 
   return { startIndex, endIndex };
 }
 
-const KIND_LABEL: Record<Chart['kind'], string> = { line: 'courbes', area: 'aires', bar: 'barres', pie: 'secteurs' };
+const KIND_LABEL: Record<Chart['kind'], string> = {
+  line: 'courbes',
+  area: 'aires',
+  bar: 'barres',
+  composed: 'barres et courbes',
+  scatter: 'nuage de points',
+  radar: 'radar',
+  radialBar: 'barres radiales',
+  pie: 'secteurs',
+  funnel: 'entonnoir',
+  treemap: 'carte proportionnelle',
+  sunburst: 'anneaux hiérarchiques',
+  sankey: 'flux',
+};
+const ITEMS = 12;
 
 /**
  * What a sighted reader gets from the chart, as text for screen readers: per series its minimum, maximum and
@@ -129,10 +144,17 @@ export function chartSummary(content: Chart): string {
   const { kind, x, series, data, unit } = content;
   const fmt = (v: number) => `${formatNumber(v)}${unit ? ` ${unit}` : ''}`;
   if (data.length === 0) return `Graphique en ${KIND_LABEL[kind]} sans données.`;
-  if (kind === 'pie') {
+  const more = data.length > ITEMS ? '…' : '';
+  const shown = (v: Row[string] | undefined) => (num(v) === null ? '—' : fmt(num(v)!));
+  if (kind === 'sankey') {
     const key = series[0]!.key;
-    const slices = data.slice(0, 12).map((row) => `${String(row[x] ?? '?')} ${num(row[key]) === null ? '—' : fmt(num(row[key])!)}`);
-    return `Graphique en secteurs, ${data.length} parts : ${slices.join(', ')}${data.length > 12 ? '…' : ''}.`;
+    const flows = data.slice(0, ITEMS).map((row) => `${String(row[x] ?? '?')} → ${String(row[content.targetKey ?? ''] ?? '?')} ${shown(row[key])}`);
+    return `Graphique de flux, ${data.length} flux : ${flows.join(', ')}${more}.`;
+  }
+  if (isSingleSeries(kind)) {
+    const key = series[0]!.key;
+    const items = data.slice(0, ITEMS).map((row) => `${String(row[x] ?? '?')} ${shown(row[key])}`);
+    return `Graphique en ${KIND_LABEL[kind]}, ${data.length} éléments : ${items.join(', ')}${more}.`;
   }
   const parts = series.map((s) => {
     const ys = data.map((row) => num(row[s.key])).filter((v): v is number => v !== null);

@@ -77,7 +77,73 @@ Formats: `text` (default), `number` (localized), `percent` (0.42 → 42 %), `dat
   "series": [ { "key": "p50", "label": "p50" }, { "key": "p95", "label": "p95" } ],
   "data": [ { "day": "Mon", "p50": 42, "p95": 160 }, { "day": "Tue", "p50": 45, "p95": 171 } ] }
 ```
-`x` and every series `key` must be fields of the `data` rows. `kind`: `line` (trends), `area` (volumes, use `stacked` for parts of a whole), `bar` (comparisons, `stacked` allowed), `pie` (exactly one series, at most ~6 slices). Use `size: "lg"` and `span` ≥ 6 for readable charts.
+`x` and every series `key` must be fields of the `data` rows. `kind`: `line` (trends), `area` (volumes, use `stacked` for parts of a whole), `bar` (comparisons, `stacked` allowed, `horizontal: true` for long labels and rankings), `composed` (bars, lines and areas on one axis), `scatter` (correlation), `radar` (profiles across several criteria), `radialBar`, `pie` and `funnel` (one series), `treemap` and `sunburst` (hierarchies), `sankey` (flows). Use `size: "lg"` and `span` ≥ 6 for readable charts.
+
+Every kind with its data shape:
+
+| kind | rows | series | extra fields |
+|---|---|---|---|
+| `line`, `area`, `bar` | one per x category | 1-10 values | `stacked`; bar: `horizontal` |
+| `composed` | one per x category | 1-10, each with `type` `bar`/`line`/`area` (default line) | `stacked` (each type stacks with its own) |
+| `scatter` | one per point, `x` a number | 1-10 y values | `sizeKey`: point size (bubbles) |
+| `radar` | one per axis (criterion) | 1-10 shapes | |
+| `radialBar`, `pie`, `funnel` | one per item, named by `x` | exactly 1 | funnel: rows in stage order |
+| `treemap`, `sunburst` | one per node, named by `x` (unique) | exactly 1, the leaf size | `parentKey`: the parent row's `x`, empty at the top; a parent's size is the sum of its children |
+| `sankey` | one per flow, from `x` | exactly 1, the flow value (> 0) | `targetKey` (required): where the flow goes; no cycles |
+
+`annotations` and `yDomain` work on line, area, bar, composed and scatter (`yDomain` also on radialBar: `[0, 100]` makes a full turn 100 %); `zoom` and `stacked` on line, area, bar and composed.
+
+```json
+{ "type": "chart", "kind": "composed", "x": "month", "unit": "k€",
+  "series": [ { "key": "sales", "label": "Ventes", "type": "bar" }, { "key": "target", "label": "Objectif", "type": "line" } ],
+  "data": [ { "month": "Jan", "sales": 120, "target": 110 }, { "month": "Fév", "sales": 98, "target": 115 }, { "month": "Mar", "sales": 140, "target": 120 } ] }
+```
+
+```json
+{ "type": "chart", "kind": "bar", "horizontal": true, "x": "service",
+  "series": [ { "key": "errors", "label": "Erreurs" } ],
+  "data": [ { "service": "API facturation", "errors": 42 }, { "service": "Authentification", "errors": 17 }, { "service": "Recherche", "errors": 9 } ] }
+```
+
+```json
+{ "type": "chart", "kind": "scatter", "x": "latency", "sizeKey": "calls",
+  "series": [ { "key": "errors", "label": "Taux d'erreur" } ],
+  "data": [ { "latency": 120, "errors": 0.4, "calls": 900 }, { "latency": 340, "errors": 1.8, "calls": 300 }, { "latency": 80, "errors": 0.2, "calls": 1500 } ] }
+```
+
+```json
+{ "type": "chart", "kind": "radar", "x": "criterion",
+  "series": [ { "key": "a", "label": "Option A" }, { "key": "b", "label": "Option B" } ],
+  "data": [ { "criterion": "Coût", "a": 4, "b": 2 }, { "criterion": "Délai", "a": 3, "b": 5 }, { "criterion": "Risque", "a": 2, "b": 4 },
+            { "criterion": "Qualité", "a": 5, "b": 3 } ] }
+```
+
+```json
+{ "type": "chart", "kind": "radialBar", "x": "team", "unit": "%", "yDomain": [0, 100],
+  "series": [ { "key": "done", "label": "Avancement" } ],
+  "data": [ { "team": "Front", "done": 80 }, { "team": "Back", "done": 65 }, { "team": "Data", "done": 40 } ] }
+```
+
+```json
+{ "type": "chart", "kind": "funnel", "x": "stage",
+  "series": [ { "key": "users", "label": "Utilisateurs" } ],
+  "data": [ { "stage": "Visite", "users": 1000 }, { "stage": "Inscription", "users": 420 }, { "stage": "Achat", "users": 95 } ] }
+```
+
+```json
+{ "type": "chart", "kind": "treemap", "x": "name", "parentKey": "parent", "unit": "Go",
+  "series": [ { "key": "size", "label": "Taille" } ],
+  "data": [ { "name": "src", "parent": "" }, { "name": "components", "parent": "src", "size": 12 }, { "name": "lib", "parent": "src", "size": 8 },
+            { "name": "data", "parent": "", "size": 30 }, { "name": "docs", "parent": "", "size": 5 } ] }
+```
+`sunburst` takes the same rows as `treemap` and draws the levels as rings.
+
+```json
+{ "type": "chart", "kind": "sankey", "x": "from", "targetKey": "to", "unit": "€",
+  "series": [ { "key": "amount", "label": "Montant" } ],
+  "data": [ { "from": "Salaire", "to": "Budget", "amount": 3000 }, { "from": "Budget", "to": "Loyer", "amount": 1100 },
+            { "from": "Budget", "to": "Courses", "amount": 600 }, { "from": "Budget", "to": "Épargne", "amount": 1300 } ] }
+```
 
 ```json
 { "type": "chart", "kind": "line", "x": "t", "unit": "%", "yDomain": [0, 100], "zoom": true,
@@ -89,7 +155,7 @@ Formats: `text` (default), `number` (localized), `percent` (0.42 → 42 %), `dat
   "data": [ { "t": "10:00", "cpu": 40, "mem": 61 }, { "t": "10:05", "cpu": 72, "mem": 63 }, { "t": "10:10", "cpu": 95, "mem": 70 },
             { "t": "10:15", "cpu": 91, "mem": 72 }, { "t": "10:20", "cpu": 55, "mem": 66 } ] }
 ```
-Interactivity: the user toggles series (their choice survives live patches); `hidden: true` starts a series switched off. A range slider appears past 60 points or with `zoom: true` (never on a wall). `annotations` (at most 20, not on pie): `line` at a y value (threshold) or an x category (event), `band` from/to on x (default, a window) or `"axis": "y"` (a value range); y positions are numbers. `yDomain` fixes the y range ([min, max]). Line and area charts with more than ~300 points are thinned for drawing (extremes kept); screen readers get a text summary (min, max, last value per series).
+Interactivity: the user toggles series (their choice survives live patches); `hidden: true` starts a series switched off. A range slider appears past 60 points or with `zoom: true` (never on a wall). `annotations` (at most 20, on line, area, bar, composed and scatter): `line` at a y value (threshold) or an x category (event), `band` from/to on x (default, a window) or `"axis": "y"` (a value range); y positions are numbers. `yDomain` fixes the y range ([min, max]). Line and area charts with more than ~300 points are thinned for drawing (extremes kept); screen readers get a text summary (min, max, last value per series).
 
 ## timeline
 

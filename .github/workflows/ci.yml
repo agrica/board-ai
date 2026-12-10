@@ -23,12 +23,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: ['24']
+        # 24 is the minimum in package.json engines, tested on both systems; 26 is the current release.
         include:
           - os: ubuntu-latest
             node: '26'
-          # The minimum in package.json engines: node:sqlite and the Windows paths are what it risks.
-          - os: windows-latest
-            node: '22.13'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

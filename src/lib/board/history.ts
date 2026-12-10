@@ -197,7 +197,7 @@ function open(): HistoryState {
       ),
       sizeOf: db.prepare('SELECT bytes FROM board_history WHERE board = ? AND version = ?'),
       // A range delete on the primary key: no NOT IN over the board's whole history. Plain "?" only:
-      // node:sqlite on Node 22.13 fails numbered parameters (?1) with "column index out of range".
+      // some node:sqlite releases fail numbered parameters (?1) with "column index out of range".
       trim: db.prepare(
         'DELETE FROM board_history WHERE board = ? AND version <= (SELECT version FROM board_history WHERE board = ? ORDER BY version DESC LIMIT 1 OFFSET ?) RETURNING bytes',
       ),
@@ -358,10 +358,5 @@ export function historyExists(): boolean {
 export function closeHistory(): void {
   const h = g[KEY];
   g[KEY] = undefined;
-  // Not DatabaseSync.isOpen: it only exists from Node 22.15, and engines allows 22.13.
-  try {
-    h?.db.close();
-  } catch {
-    // already closed
-  }
+  if (h?.db.isOpen) h.db.close();
 }

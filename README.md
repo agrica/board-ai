@@ -6,7 +6,7 @@ Tableau d'affichage local que Claude (ou tout client MCP) remplit en direct : in
 
 ## Démarrer
 
-Prérequis : pnpm et Node.js dans la version minimale indiquée par `engines` dans `package.json` (la CI teste Node 22.13, 24 et 26).
+Prérequis : pnpm et Node.js 24 ou plus récent (`engines` dans `package.json` ; la CI teste Node 24 sous Linux et Windows, et Node 26). Navigateurs : versions récentes uniquement, Chrome et Edge 123+, Firefox 128+ (ESR), Safari 17.4+ (`browserslist` dans `package.json`, que Next.js suit pour compiler l'interface ; les versions plus anciennes ne sont pas testées).
 
 ```bash
 pnpm install
@@ -29,7 +29,7 @@ gh attestation verify board-ai-vX.Y.Z.zip -R jmorille/board-ai
 
 ### Avec npx
 
-Chaque release GitHub contient aussi `board-ai.tgz`, un paquet que npx sait lancer directement : une seule commande suffit (Node.js 22.13 ou plus récent), sans compte ni registre npm (rien n'est publié sur npm, tout reste sur GitHub) :
+Chaque release GitHub contient aussi `board-ai.tgz`, un paquet que npx sait lancer directement : une seule commande suffit (Node.js 24 ou plus récent), sans compte ni registre npm (rien n'est publié sur npm, tout reste sur GitHub) :
 
 ```bash
 npx https://github.com/jmorille/board-ai/releases/latest/download/board-ai.tgz                        # démarre sur http://127.0.0.1:3333 et ouvre le navigateur
@@ -62,7 +62,7 @@ Une carte qui porte `staleAfter` affiche « Périmé depuis … » quand elle n'
 
 Dix-neuf types de cartes validés par le serveur : indicateur (`kpi`), jauges, statuts, progression, tableau, liste, kanban, arborescence (`tree`), graphique, frise (`timeline`), journal, métadonnées, Markdown, formule, code, alerte, figure (géométrie et cartes géographiques), formulaire (`prompt`) et quiz. La liste complète avec un exemple de chaque type est dans [`skills/board-display/references/card-types.md`](skills/board-display/references/card-types.md).
 
-- **Graphiques** : vous masquez ou affichez une série d'un clic (le choix survit aux mises à jour), une réglette de zoom apparaît au-delà de 60 points, des lignes et bandes de repère signalent un seuil ou un incident. Les lecteurs d'écran reçoivent un résumé (minimum, maximum, dernière valeur).
+- **Graphiques** : douze sortes (courbes, aires, barres verticales ou horizontales, barres et courbes combinées, nuage de points et bulles, radar, barres radiales, secteurs, entonnoir, carte proportionnelle `treemap`, anneaux hiérarchiques `sunburst`, flux `sankey`). Vous masquez ou affichez une série d'un clic (le choix survit aux mises à jour), une réglette de zoom apparaît au-delà de 60 points, des lignes et bandes de repère signalent un seuil ou un incident. Les lecteurs d'écran reçoivent un résumé (minimum, maximum, dernière valeur).
 - **Frise à l'échelle du temps** (`scale: "time"`) : barres et jalons sur des couloirs, avec un repère « maintenant » qui avance.
 - **Arborescence** : navigation au clavier (flèches, Entrée) ; un nœud replié affiche le pire état de ce qu'il contient.
 - **Cartes géographiques** : contours des pays (Natural Earth, domaine public) embarqués, chargés seulement quand une figure en a besoin.
@@ -212,7 +212,7 @@ Le serveur peut rafraîchir lui-même des cartes à partir de mesures système o
 
 Le menu « Exporter » de la barre du haut (absent en mode mur et en intégration) télécharge le board en Markdown, en **page HTML autonome**, ou une carte à lignes (tableau, graphique, liste…) en CSV. Même chose en ligne de commande (`node board.mjs export <id> --format md|csv|html`) ou par `GET /api/boards/<id>/export?format=md|csv|html[&card=<id>]`.
 
-La page HTML est un instantané figé, lisible hors ligne et partageable : un seul fichier, le thème Astryx intégré (reset, jetons et thème « neutral » ; les polices web ne sont pas intégrées, le navigateur prend les polices système de repli), la date de l'instantané et la version du board en tête. Elle ne contient aucun script et sa propre politique CSP interdit tout chargement : pas de mise à jour en direct ni de minuterie. Les graphiques, jauges, sparklines et figures (cartes géographiques comprises) sont dessinés en SVG statique par le serveur, avec les valeurs exactes dans un tableau « Données » repliable ; les formules sont en MathML. Ce qui demande de l'interaction change de forme : les onglets d'un groupe s'affichent les uns après les autres, les réponses de quiz sont dans des blocs dépliables, une frise à l'échelle du temps devient une liste datée, un formulaire affiche ses champs et la réponse éventuelle.
+La page HTML est un instantané figé, lisible hors ligne et partageable : un seul fichier, le thème Astryx intégré (reset, jetons et thème « neutral » ; les polices web ne sont pas intégrées, le navigateur prend les polices système de repli), la date de l'instantané et la version du board en tête. Elle ne contient aucun script et sa propre politique CSP interdit tout chargement : pas de mise à jour en direct ni de minuterie. Les graphiques (courbes, aires, barres, combinés et secteurs), jauges, sparklines et figures (cartes géographiques comprises) sont dessinés en SVG statique par le serveur, avec les valeurs exactes dans un tableau « Données » repliable ; les autres sortes de graphiques (nuage, radar, hiérarchies, flux…) y figurent par ce seul tableau, déplié ; les formules sont en MathML. Ce qui demande de l'interaction change de forme : les onglets d'un groupe s'affichent les uns après les autres, les réponses de quiz sont dans des blocs dépliables, une frise à l'échelle du temps devient une liste datée, un formulaire affiche ses champs et la réponse éventuelle.
 
 ### Miroir en lecture seule sur le réseau local (`mirror.json`)
 

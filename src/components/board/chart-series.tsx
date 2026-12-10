@@ -4,6 +4,7 @@ import { HStack } from '@astryxdesign/core/Layout';
 import { ToggleButton } from '@astryxdesign/core/ToggleButton';
 import { useState } from 'react';
 import type { z } from 'zod';
+import { isSingleSeries } from '@/lib/board/chart-shapes';
 import type { ChartContent } from '@/lib/board/schema';
 import { SERIES_COLORS } from './status';
 
@@ -36,8 +37,8 @@ export function useSeriesVisibility(series: Chart['series']) {
   return { hidden, toggle };
 }
 
-/** On a wall nobody clicks (a static legend names the series there); a pie or a single series needs no toggles. */
-export const hasSeriesToggles = (content: Pick<Chart, 'kind' | 'series'>, isWall: boolean) => !isWall && content.kind !== 'pie' && content.series.length > 1;
+/** On a wall nobody clicks (a static legend names the series there); a one-value kind or a single series needs no toggles. */
+export const hasSeriesToggles = (content: Pick<Chart, 'kind' | 'series'>, isWall: boolean) => !isWall && !isSingleSeries(content.kind) && content.series.length > 1;
 
 export function SeriesToggles({ series, hidden, onToggle }: { series: Chart['series']; hidden: ReadonlySet<string>; onToggle: (key: string) => void }) {
   return (

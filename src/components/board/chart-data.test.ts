@@ -67,10 +67,12 @@ describe('chartSummary', () => {
   });
 
   it('lists pie slices and says when there is no data', () => {
-    expect(chartSummary({ ...chart, kind: 'pie', unit: undefined, series: [{ key: 'p50' }], data: [{ day: 'lun', p50: 3 }, { day: 'mar', p50: null }] })).toBe('Graphique en secteurs, 2 parts : lun 3, mar —.');
+    expect(chartSummary({ ...chart, kind: 'pie', unit: undefined, series: [{ key: 'p50' }], data: [{ day: 'lun', p50: 3 }, { day: 'mar', p50: null }] })).toBe('Graphique en secteurs, 2 éléments : lun 3, mar —.');
     const many = Array.from({ length: 13 }, (_, i) => ({ day: `j${i}`, p50: i }));
     expect(chartSummary({ ...chart, kind: 'pie', series: [{ key: 'p50' }], data: many })).toContain('…');
     expect(chartSummary({ ...chart, kind: 'bar', data: [] })).toBe('Graphique en barres sans données.');
+    expect(chartSummary({ ...chart, kind: 'sankey', unit: undefined, targetKey: 'to', series: [{ key: 'p50' }], data: [{ day: 'A', to: 'B', p50: 2 }] })).toBe('Graphique de flux, 1 flux : A → B 2.');
+    expect(chartSummary({ ...chart, kind: 'funnel', unit: undefined, series: [{ key: 'p50' }], data: [{ day: 'Visite', p50: 9 }] })).toBe('Graphique en entonnoir, 1 éléments : Visite 9.');
   });
 });
 

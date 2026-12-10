@@ -116,3 +116,59 @@ describe('downsampling', () => {
     expect((d.match(/[LC]/g) ?? []).length).toBeLessThan(400);
   });
 });
+
+
+const draw = (extra: Partial<Chart>) => render(<ChartView content={chart(extra)} height={240} />).container;
+
+describe('every kind', () => {
+  it('draws composed series by type, horizontal bars and scatter points', () => {
+    let c = draw({ kind: 'composed', series: [{ key: 'a', type: 'bar' }, { key: 'b', type: 'area' }, { key: 'c', label: 'Ligne' }], data: rows(5).map((r) => ({ ...r, c: 1 })) });
+    expect(c.querySelectorAll('.recharts-bar-rectangle').length).toBeGreaterThan(0);
+    expect(c.querySelectorAll('.recharts-area-area')).toHaveLength(1);
+    expect(curves(c)).toBe(1);
+    cleanup();
+    c = draw({ kind: 'bar', horizontal: true, zoom: true, series: [{ key: 'a' }], annotations: [{ kind: 'line', axis: 'y', value: 2 }] });
+    expect(c.querySelector('.recharts-yAxis-tick-labels')?.textContent).toContain('t0');
+    expect(c.querySelectorAll('.recharts-reference-line')).toHaveLength(1);
+    expect(brush(c)).toBeNull();
+    cleanup();
+    const points = Array.from({ length: 6 }, (_, i) => ({ t: i, a: i * 2, b: i % 3, s: i + 1 }));
+    c = draw({ kind: 'scatter', data: [...points, { t: null, a: 1, b: 1, s: 1 }], sizeKey: 's' });
+    expect(c.querySelectorAll('.recharts-scatter-symbol')).toHaveLength(12);
+    act(() => fireEvent.click(screen.getByRole('button', { name: 'Alpha' })));
+    expect(c.querySelectorAll('.recharts-scatter-symbol')).toHaveLength(6);
+  });
+
+  it('draws radar shapes, radial bars and a funnel', () => {
+    let c = draw({ kind: 'radar' });
+    expect(c.querySelectorAll('.recharts-radar-polygon')).toHaveLength(2);
+    cleanup();
+    c = draw({ kind: 'radialBar', series: [{ key: 'a' }] });
+    expect(c.querySelectorAll('.recharts-radial-bar-sector').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button')).toBeNull();
+    cleanup();
+    c = draw({ kind: 'funnel', series: [{ key: 'b' }] });
+    expect(c.querySelectorAll('.recharts-funnel-trapezoid')).toHaveLength(5);
+    expect(screen.getByText('t0')).toBeTruthy();
+  });
+
+  it('draws a treemap, a sunburst and a sankey from their rows', () => {
+    const tree = [
+      { t: 'src', p: '', a: null },
+      { t: 'components', p: 'src', a: 12 },
+      { t: 'lib', p: 'src', a: 8 },
+      { t: 'data', p: '', a: 30 },
+    ];
+    let c = draw({ kind: 'treemap', parentKey: 'p', series: [{ key: 'a' }], data: tree });
+    expect(screen.getByText('components')).toBeTruthy();
+    expect(c.querySelectorAll('rect').length).toBeGreaterThanOrEqual(4);
+    cleanup();
+    c = draw({ kind: 'sunburst', parentKey: 'p', series: [{ key: 'a' }], data: tree });
+    expect(c.querySelectorAll('.recharts-sector, path').length).toBeGreaterThan(0);
+    cleanup();
+    c = draw({ kind: 'sankey', targetKey: 'to', series: [{ key: 'a' }], data: [{ t: 'Salaire', to: 'Budget', a: 3 }, { t: 'Budget', to: 'Loyer', a: 1 }, { t: 'Budget', to: 'Épargne', a: 2 }] });
+    expect(screen.getByText('Salaire')).toBeTruthy();
+    expect(screen.getByText('Épargne').getAttribute('text-anchor')).toBe('end');
+    expect(c.querySelectorAll('.recharts-sankey-link, path').length).toBeGreaterThan(0);
+  });
+});

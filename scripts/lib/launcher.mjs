@@ -6,7 +6,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-export const NODE_MIN = [22, 13];
+export const NODE_MIN = [24, 0];
 export const DEFAULT_PORT = 3333;
 
 export const LAUNCHER_USAGE = `Usage: board-ai [start] [--port N] [--no-open]

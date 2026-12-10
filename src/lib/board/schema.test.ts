@@ -309,9 +309,58 @@ describe('chart options', () => {
     expect(issue({ ...base, yDomain: [5, 5] })).toContain('min < max');
     expect(issue({ ...base, annotations: [{ kind: 'line', axis: 'y', value: 'haut' }] })).toBe('A y-axis annotation takes a number (got "haut").');
     expect(issue({ ...base, annotations: [{ kind: 'band', axis: 'y', from: 1, to: 'x' }] })).toContain('takes a number');
-    expect(issue({ ...base, kind: 'pie', annotations: [{ kind: 'line', axis: 'y', value: 1 }] })).toContain('no axes');
+    expect(issue({ ...base, kind: 'pie', annotations: [{ kind: 'line', axis: 'y', value: 1 }] })).toContain('no value axes');
     expect(issue({ ...base, annotations: Array.from({ length: 21 }, () => ({ kind: 'line', axis: 'y', value: 1 })) })).not.toBeNull();
     expect(issue({ ...base, annotations: [{ kind: 'arrow', axis: 'y', value: 1 }] })).not.toBeNull();
+  });
+});
+
+describe('chart kinds', () => {
+  const tree = [
+    { n: 'root', p: '' },
+    { n: 'a', p: 'root', v: 2 },
+    { n: 'b', p: 'root', v: 3 },
+  ];
+  const flows = [
+    { from: 'A', to: 'B', v: 5 },
+    { from: 'B', to: 'C', v: 3 },
+  ];
+
+  it('accepts every kind with its own fields', () => {
+    const base = { type: 'chart', x: 'x', data: [{ x: 1, y: 2, z: 3, w: 4 }] };
+    expect(issue({ ...base, kind: 'composed', stacked: true, series: [{ key: 'y', type: 'bar' }, { key: 'z', type: 'line' }, { key: 'w', type: 'area' }] })).toBeNull();
+    expect(issue({ ...base, kind: 'bar', horizontal: true, series: [{ key: 'y' }] })).toBeNull();
+    expect(issue({ ...base, kind: 'scatter', sizeKey: 'z', yDomain: [0, 10], annotations: [{ kind: 'line', axis: 'x', value: 1 }], series: [{ key: 'y' }, { key: 'w' }] })).toBeNull();
+    for (const kind of ['radar', 'radialBar', 'funnel']) expect(issue({ ...base, kind, series: [{ key: 'y' }] })).toBeNull();
+    for (const kind of ['treemap', 'sunburst']) expect(issue({ type: 'chart', kind, x: 'n', parentKey: 'p', series: [{ key: 'v' }], data: tree })).toBeNull();
+    expect(issue({ type: 'chart', kind: 'sankey', x: 'from', targetKey: 'to', series: [{ key: 'v' }], data: flows })).toBeNull();
+  });
+
+  it('rejects fields that do not apply to the kind', () => {
+    const base = { type: 'chart', kind: 'line', x: 'x', series: [{ key: 'y' }], data: [{ x: 'a', y: 1, s: 2 }] };
+    expect(issue({ ...base, horizontal: true })).toBe('horizontal applies to bar charts only.');
+    expect(issue({ ...base, sizeKey: 's' })).toBe('sizeKey applies to scatter charts only.');
+    expect(issue({ ...base, parentKey: 's' })).toContain('treemap and sunburst');
+    expect(issue({ ...base, targetKey: 's' })).toBe('targetKey applies to sankey charts only.');
+    expect(issue({ ...base, series: [{ key: 'y', type: 'bar' }] })).toContain('composed charts only');
+    expect(issue({ ...base, kind: 'radar', zoom: true })).toContain('zoom applies');
+    expect(issue({ ...base, kind: 'radar', stacked: true })).toContain('stacked applies');
+    expect(issue({ ...base, kind: 'funnel', yDomain: [0, 1] })).toContain('yDomain applies');
+    expect(issue({ ...base, kind: 'treemap', series: [{ key: 'y' }, { key: 's' }] })).toBe('A treemap chart takes exactly one series (got 2).');
+    expect(issue({ ...base, kind: 'scatter', sizeKey: 'nope' })).toContain('No data row has the key "nope"');
+  });
+
+  it('checks scatter x values, hierarchies and flows', () => {
+    expect(issue({ type: 'chart', kind: 'scatter', x: 'x', series: [{ key: 'y' }], data: [{ x: 'lun', y: 1 }] })).toContain('plots numbers on x');
+    const treemap = (data: unknown[]) => issue({ type: 'chart', kind: 'treemap', x: 'n', parentKey: 'p', series: [{ key: 'v' }], data });
+    expect(treemap([...tree, { n: 'c', p: 'nowhere', v: 1 }])).toContain('names the parent "nowhere"');
+    expect(treemap([...tree, { n: 'a', p: '', v: 1 }])).toContain('appears twice');
+    expect(treemap([{ n: 'a', p: 'b', v: 1 }, { n: 'b', p: 'a', v: 1 }])).toContain('cycle');
+    const sankey = (data: unknown[], extra = {}) => issue({ type: 'chart', kind: 'sankey', x: 'from', targetKey: 'to', series: [{ key: 'v' }], data, ...extra });
+    expect(sankey([...flows, { from: 'C', to: 'A', v: 1 }])).toContain('cycle');
+    expect(sankey([{ from: 'A', to: 'A', v: 1 }])).toContain('itself');
+    expect(sankey([{ from: 'A', to: 'B', v: 0 }])).toContain('positive');
+    expect(issue({ type: 'chart', kind: 'sankey', x: 'from', series: [{ key: 'v' }], data: flows })).toContain('needs targetKey');
   });
 });
 

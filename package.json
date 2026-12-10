@@ -22,8 +22,14 @@
     "test:a11y": "playwright test e2e/a11y.spec.ts"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=24"
   },
+  "browserslist": [
+    "chrome >= 123",
+    "edge >= 123",
+    "firefox >= 128",
+    "safari >= 17.4"
+  ],
   "dependencies": {
     "@astryxdesign/core": "0.7.22",
     "@astryxdesign/theme-neutral": "0.7.22",

@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { CHART_KINDS, chartTree, hasValueAxes, isCartesian, isSingleSeries, sankeyGraph } from './chart-shapes';
 
 // The board page imports this module too, and its CSP has no 'unsafe-eval': without this, zod probes
 // new Function() at first parse and the browser logs a blocked-eval report. The JIT only speeds up big objects.
@@ -139,33 +140,50 @@ const ChartAnnotation = z.discriminatedUnion('kind', [
 
 export const ChartContent = obj({
   type: z.literal('chart'),
-  kind: z.enum(['line', 'area', 'bar', 'pie']),
-  x: z.string().max(64).describe('Key of the category / x-axis field in each data row (for pie: the slice name).'),
+  kind: z
+    .enum(CHART_KINDS)
+    .describe(
+      'line/area/bar: trends and comparisons over categories; composed: bars, lines and areas on one axis (series[].type); scatter: numeric x against y (sizeKey for bubbles); radar: rows are axes, series are shapes; radialBar, pie, funnel: one value per row; treemap, sunburst: a hierarchy (parentKey); sankey: flows from x to targetKey.',
+    ),
+  x: z.string().max(64).describe('Key of the category / x-axis field in each data row (pie, funnel, radialBar: the item name; treemap/sunburst: the node name; sankey: the flow source; scatter: a number).'),
   series: z
     .array(
       obj({
         key: z.string().max(64),
         label: z.string().max(120).optional(),
         hidden: z.boolean().optional().describe('Start with this series switched off; the user can show it from the legend.'),
+        type: z.enum(['line', 'area', 'bar']).optional().describe('composed only: how this series is drawn (default line).'),
       }),
     )
     .min(1)
     .max(10)
-    .describe('Numeric fields to plot (for pie: exactly one).'),
+    .describe('Numeric fields to plot (pie, funnel, radialBar, treemap, sunburst, sankey: exactly one, the size or flow value).'),
   data: z.array(z.record(z.string(), z.union([z.string().max(200), z.number(), z.null()]))).max(2000),
-  stacked: z.boolean().optional(),
+  stacked: z.boolean().optional().describe('line, area, bar, composed: stack the series.'),
+  horizontal: z.boolean().optional().describe('bar only: bars run left to right, categories down the y axis (long labels, rankings).'),
+  sizeKey: z.string().max(64).optional().describe('scatter only: numeric field setting each point size (a bubble chart).'),
+  parentKey: z.string().max(64).optional().describe('treemap/sunburst only: field naming the parent row (its x value); empty for top-level nodes. A parent is sized by the sum of its children.'),
+  targetKey: z.string().max(64).optional().describe('sankey only (required): field naming where each flow goes; x names where it comes from.'),
   unit: z.string().max(16).optional(),
-  annotations: z.array(ChartAnnotation).max(20).optional().describe('Reference lines (thresholds, events) and bands (windows, target zones); not for pie.'),
-  yDomain: z.tuple([z.number(), z.number()]).optional().describe('Fixed y-axis range [min, max] instead of fitting the data, e.g. [0, 100] for percentages.'),
-  zoom: z.boolean().optional().describe('Show a range slider under the chart; it appears on its own past 60 points.'),
+  annotations: z.array(ChartAnnotation).max(20).optional().describe('Reference lines (thresholds, events) and bands (windows, target zones); line, area, bar, composed and scatter only.'),
+  yDomain: z.tuple([z.number(), z.number()]).optional().describe('Fixed y-axis range [min, max] instead of fitting the data, e.g. [0, 100] for percentages (line, area, bar, composed, scatter; radialBar: the value of a full turn).'),
+  zoom: z.boolean().optional().describe('line, area, bar, composed: show a range slider under the chart; it appears on its own past 60 points.'),
 }).superRefine((chart, ctx) => {
-  // A key that matches no row draws an empty chart while the call succeeds: say so instead.
-  if (chart.kind === 'pie' && chart.series.length !== 1) {
-    ctx.addIssue({ code: 'custom', path: ['series'], message: `A pie chart takes exactly one series (got ${chart.series.length}).` });
-  }
-  if (chart.kind === 'pie' && chart.annotations?.length) {
-    ctx.addIssue({ code: 'custom', path: ['annotations'], message: 'A pie chart has no axes: remove the annotations or use a line, area or bar chart.' });
-  }
+  const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
+  const { kind } = chart;
+  if (isSingleSeries(kind) && chart.series.length !== 1) issue(['series'], `A ${kind} chart takes exactly one series (got ${chart.series.length}).`);
+  if (chart.annotations?.length && !hasValueAxes(kind)) issue(['annotations'], `A ${kind} chart has no value axes: remove the annotations or use a line, area, bar, composed or scatter chart.`);
+  if (chart.yDomain && !hasValueAxes(kind) && kind !== 'radialBar') issue(['yDomain'], `yDomain applies to line, area, bar, composed, scatter and radialBar charts, not ${kind}.`);
+  if (chart.zoom && !isCartesian(kind)) issue(['zoom'], `zoom applies to line, area, bar and composed charts, not ${kind}.`);
+  if (chart.stacked && !isCartesian(kind)) issue(['stacked'], `stacked applies to line, area, bar and composed charts, not ${kind}.`);
+  if (chart.horizontal && kind !== 'bar') issue(['horizontal'], 'horizontal applies to bar charts only.');
+  if (chart.sizeKey !== undefined && kind !== 'scatter') issue(['sizeKey'], 'sizeKey applies to scatter charts only.');
+  if (chart.parentKey !== undefined && kind !== 'treemap' && kind !== 'sunburst') issue(['parentKey'], 'parentKey applies to treemap and sunburst charts only.');
+  if (chart.targetKey !== undefined && kind !== 'sankey') issue(['targetKey'], 'targetKey applies to sankey charts only.');
+  if (kind === 'sankey' && chart.targetKey === undefined) issue(['targetKey'], 'A sankey chart needs targetKey: the field naming where each flow goes.');
+  chart.series.forEach((s, i) => {
+    if (s.type !== undefined && kind !== 'composed') issue(['series', i, 'type'], `series type applies to composed charts only (this is ${kind}).`);
+  });
   if (chart.yDomain && !(chart.yDomain[0] < chart.yDomain[1])) {
     ctx.addIssue({ code: 'custom', path: ['yDomain'], message: `yDomain must be [min, max] with min < max (got [${chart.yDomain.join(', ')}]).` });
   }
@@ -178,12 +196,29 @@ export const ChartContent = obj({
     }
   });
   if (chart.data.length === 0) return;
+  // A key that matches no row draws an empty chart while the call succeeds: say so instead.
   const present = new Set(chart.data.flatMap((row) => Object.keys(row)));
   const found = [...present].join(', ');
-  if (!present.has(chart.x)) ctx.addIssue({ code: 'custom', path: ['x'], message: `No data row has the key "${chart.x}" (keys: ${found}).` });
-  chart.series.forEach((s, i) => {
-    if (!present.has(s.key)) ctx.addIssue({ code: 'custom', path: ['series', i, 'key'], message: `No data row has the key "${s.key}" (keys: ${found}).` });
-  });
+  const known = (path: (string | number)[], key: string | undefined) => {
+    if (key !== undefined && !present.has(key)) issue(path, `No data row has the key "${key}" (keys: ${found}).`);
+  };
+  known(['x'], chart.x);
+  chart.series.forEach((s, i) => known(['series', i, 'key'], s.key));
+  known(['sizeKey'], chart.sizeKey);
+  known(['parentKey'], chart.parentKey);
+  known(['targetKey'], chart.targetKey);
+  if (!present.has(chart.x) || !chart.series.every((s) => present.has(s.key))) return;
+  if (kind === 'scatter') {
+    const at = chart.data.findIndex((row) => row[chart.x] !== null && row[chart.x] !== undefined && typeof row[chart.x] !== 'number');
+    if (at >= 0) issue(['data', at, chart.x], `A scatter chart plots numbers on x: "${chart.x}" is "${chart.data[at]![chart.x]}" here.`);
+  }
+  const value = chart.series[0]!.key;
+  try {
+    if (kind === 'treemap' || kind === 'sunburst') chartTree(chart.data, chart.x, value, chart.parentKey);
+    if (kind === 'sankey' && chart.targetKey !== undefined) sankeyGraph(chart.data, chart.x, chart.targetKey, value);
+  } catch (error) {
+    issue(['data'], (error as Error).message);
+  }
 });
 
 export const MetadataContent = obj({
