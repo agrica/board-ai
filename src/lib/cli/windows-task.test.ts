@@ -86,8 +86,10 @@ describe('Windows command lines', () => {
   });
 
   it('runs the launcher of a release or checkout with node, hidden behind a headless conhost', () => {
-    const words = launchCommand({ node: 'C:\\node\\node.exe', cli: 'C:\\apps\\board ai\\board.mjs', env: {} });
-    expect(words).toEqual(['C:\\node\\node.exe', 'C:\\apps\\board ai\\bin\\board-ai.mjs', '--no-open']);
+    // The launcher is a real file on the machine that runs setup: native paths.
+    const base = path.resolve('apps', 'board ai');
+    const words = launchCommand({ node: 'C:\\node\\node.exe', cli: path.join(base, 'board.mjs'), env: {} });
+    expect(words).toEqual(['C:\\node\\node.exe', path.join(base, 'bin', 'board-ai.mjs'), '--no-open']);
     expect(taskAction(['C:\\node\\node.exe', 'C:\\a b\\x.mjs', '--no-open'], ENV)).toEqual({ command: CONHOST, arguments: '--headless C:\\node\\node.exe "C:\\a b\\x.mjs" --no-open' });
     expect(taskAction([], {}).command).toBe('C:\\Windows\\System32\\conhost.exe');
   });
@@ -163,134 +165,137 @@ describe('board setup --windows', () => {
     expect(calls).toEqual([]);
   });
 
-  it('creates the logon task, keeps it, checks it and removes it', async () => {
-    expect(await setup(['--dry-run'])).toBe(0);
-    expect(out).toContain('would create a logon task');
-    expect(task).toBeUndefined();
+  // The setup flow reads real temp folders and absolute Windows paths: only meaningful on Windows (the Windows CI job runs it).
+  describe.runIf(process.platform === 'win32')('on Windows', () => {
+    it('creates the logon task, keeps it, checks it and removes it', async () => {
+      expect(await setup(['--dry-run'])).toBe(0);
+      expect(out).toContain('would create a logon task');
+      expect(task).toBeUndefined();
 
-    out = '';
-    expect(await setup([])).toBe(0);
-    const launcher = path.join(dir, 'bin', 'board-ai.mjs');
-    const expected = `--headless ${quoteWindowsArg(NODE)} ${quoteWindowsArg(launcher)} --no-open`;
-    expect(parseTaskXml(task!)).toMatchObject({ command: CONHOST, arguments: expected, runLevel: 'LeastPrivilege', logonType: 'InteractiveToken', ours: true });
-    expect(calls.at(-1)).toEqual(['/Create', '/TN', 'board-ai-alice', '/XML', expect.any(String)]);
-    expect(out).toContain('created; at each logon it runs');
-    expect(out).toContain('schtasks /Run /TN board-ai-alice');
-    expect(boms).toEqual([[0xff, 0xfe]]);
+      out = '';
+      expect(await setup([])).toBe(0);
+      const launcher = path.join(dir, 'bin', 'board-ai.mjs');
+      const expected = `--headless ${quoteWindowsArg(NODE)} ${quoteWindowsArg(launcher)} --no-open`;
+      expect(parseTaskXml(task!)).toMatchObject({ command: CONHOST, arguments: expected, runLevel: 'LeastPrivilege', logonType: 'InteractiveToken', ours: true });
+      expect(calls.at(-1)).toEqual(['/Create', '/TN', 'board-ai-alice', '/XML', expect.any(String)]);
+      expect(out).toContain('created; at each logon it runs');
+      expect(out).toContain('schtasks /Run /TN board-ai-alice');
+      expect(boms).toEqual([[0xff, 0xfe]]);
 
-    out = '';
-    expect(await setup([])).toBe(0);
-    expect(out).toContain('already installed');
+      out = '';
+      expect(await setup([])).toBe(0);
+      expect(out).toContain('already installed');
 
-    out = '';
-    expect(await setup(['--check'])).toBe(0);
-    expect(out).toContain(`runs at logon: ${CONHOST} ${expected}`);
-    expect(out).not.toContain('would run instead');
+      out = '';
+      expect(await setup(['--check'])).toBe(0);
+      expect(out).toContain(`runs at logon: ${CONHOST} ${expected}`);
+      expect(out).not.toContain('would run instead');
 
-    out = '';
-    expect(await setup(['--remove', '--dry-run'])).toBe(0);
-    expect(out).toContain('would run: schtasks /Delete /TN board-ai-alice /F');
-    expect(task).toBeDefined();
-    expect(await setup(['--remove'])).toBe(0);
-    expect(task).toBeUndefined();
-    expect(out).toContain('removed');
+      out = '';
+      expect(await setup(['--remove', '--dry-run'])).toBe(0);
+      expect(out).toContain('would run: schtasks /Delete /TN board-ai-alice /F');
+      expect(task).toBeDefined();
+      expect(await setup(['--remove'])).toBe(0);
+      expect(task).toBeUndefined();
+      expect(out).toContain('removed');
 
-    out = '';
-    expect(await setup(['--remove'])).toBe(0);
-    expect(out).toContain('nothing to remove');
-    out = '';
-    expect(await setup(['--check'])).toBe(1);
-    expect(out).toContain('not installed (run: board setup --windows)');
-  });
+      out = '';
+      expect(await setup(['--remove'])).toBe(0);
+      expect(out).toContain('nothing to remove');
+      out = '';
+      expect(await setup(['--check'])).toBe(1);
+      expect(out).toContain('not installed (run: board setup --windows)');
+    });
 
-  it('never replaces or removes a different task without --force', async () => {
-    task = taskXml({ name: 'board-ai-alice', user: 'PC\\alice', action: { command: 'C:\\other.exe', arguments: '' }, workingDirectory: 'C:\\' }).replace('Created by board setup --windows.', '');
-    expect(await setup([])).toBe(1);
-    expect(out).toContain('already exists and runs C:\\other.exe; pass --force');
-    out = '';
-    expect(await setup(['--check'])).toBe(1);
-    expect(out).toContain('C:\\other.exe, which no longer exists');
-    out = '';
-    expect(await setup(['--remove'])).toBe(1);
-    expect(out).toContain('was not created by board setup; pass --force');
-    expect(await setup(['--force'])).toBe(0);
-    expect(calls.at(-1)).toContain('/F');
-    expect(parseTaskXml(task!).command).toBe(CONHOST);
-  });
+    it('never replaces or removes a different task without --force', async () => {
+      task = taskXml({ name: 'board-ai-alice', user: 'PC\\alice', action: { command: 'C:\\other.exe', arguments: '' }, workingDirectory: 'C:\\' }).replace('Created by board setup --windows.', '');
+      expect(await setup([])).toBe(1);
+      expect(out).toContain('already exists and runs C:\\other.exe; pass --force');
+      out = '';
+      expect(await setup(['--check'])).toBe(1);
+      expect(out).toContain('C:\\other.exe, which no longer exists');
+      out = '';
+      expect(await setup(['--remove'])).toBe(1);
+      expect(out).toContain('was not created by board setup; pass --force');
+      expect(await setup(['--force'])).toBe(0);
+      expect(calls.at(-1)).toContain('/F');
+      expect(parseTaskXml(task!).command).toBe(CONHOST);
+    });
 
-  it('reports a task that runs a launcher that is gone, elevated, or from another install', async () => {
-    const gone = path.join(dir, 'gone', 'board-ai.mjs');
-    const action = taskAction([NODE, gone, '--no-open'], ENV);
-    task = taskXml({ name: 'board-ai-alice', user: 'PC\\alice', action, workingDirectory: 'C:\\' }).replace('LeastPrivilege', 'HighestAvailable').replace(/<Triggers>[\s\S]*<\/Triggers>/, '');
-    expect(await setup(['--check'])).toBe(1);
-    expect(out).toContain(`runs ${gone}, which no longer exists`);
-    expect(out).toContain('highest privileges');
-    expect(out).toContain('no logon trigger');
+    it('reports a task that runs a launcher that is gone, elevated, or from another install', async () => {
+      const gone = path.join(dir, 'gone', 'board-ai.mjs');
+      const action = taskAction([NODE, gone, '--no-open'], ENV);
+      task = taskXml({ name: 'board-ai-alice', user: 'PC\\alice', action, workingDirectory: 'C:\\' }).replace('LeastPrivilege', 'HighestAvailable').replace(/<Triggers>[\s\S]*<\/Triggers>/, '');
+      expect(await setup(['--check'])).toBe(1);
+      expect(out).toContain(`runs ${gone}, which no longer exists`);
+      expect(out).toContain('highest privileges');
+      expect(out).toContain('no logon trigger');
 
-    out = '';
-    const other = path.join(dir, 'server.js');
-    task = taskXml({ name: 'board-ai-alice', user: 'PC\\alice', action: { command: NODE, arguments: quoteWindowsArg(other) }, workingDirectory: 'C:\\' });
-    expect(await setup(['--check'])).toBe(0);
-    expect(out).toContain('this install would run instead');
-  });
+      out = '';
+      const other = path.join(dir, 'server.js');
+      task = taskXml({ name: 'board-ai-alice', user: 'PC\\alice', action: { command: NODE, arguments: quoteWindowsArg(other) }, workingDirectory: 'C:\\' });
+      expect(await setup(['--check'])).toBe(0);
+      expect(out).toContain('this install would run instead');
+    });
 
-  it('matches a task whose path schtasks printed in the OEM code page', async () => {
-    await setup([]);
-    const original = parseTaskXml(task!).arguments;
-    const accented = path.join(dir, 'Jérôme');
-    await mkdir(path.join(accented, 'bin'), { recursive: true });
-    await Promise.all([writeFile(path.join(accented, 'server.js'), ''), writeFile(path.join(accented, 'bin', 'board-ai.mjs'), '')]);
-    const accentedCli = path.join(accented, 'board.mjs');
-    await setup(['--force'], { cli: accentedCli });
-    expect(parseTaskXml(task!).arguments).not.toBe(original);
-    task = garbled(task!);
-    out = '';
-    expect(await setup([], { cli: accentedCli })).toBe(0);
-    expect(out).toContain('already installed');
-    out = '';
-    expect(await setup(['--check'], { cli: accentedCli })).toBe(0);
-    expect(out).toContain(path.join(accented, 'bin', 'board-ai.mjs'));
-    // From another install the garbled path cannot be checked, and is not reported as missing.
-    out = '';
-    expect(await setup(['--check'])).toBe(0);
-    expect(out).toContain('would run instead');
-  });
+    it('matches a task whose path schtasks printed in the OEM code page', async () => {
+      await setup([]);
+      const original = parseTaskXml(task!).arguments;
+      const accented = path.join(dir, 'Jérôme');
+      await mkdir(path.join(accented, 'bin'), { recursive: true });
+      await Promise.all([writeFile(path.join(accented, 'server.js'), ''), writeFile(path.join(accented, 'bin', 'board-ai.mjs'), '')]);
+      const accentedCli = path.join(accented, 'board.mjs');
+      await setup(['--force'], { cli: accentedCli });
+      expect(parseTaskXml(task!).arguments).not.toBe(original);
+      task = garbled(task!);
+      out = '';
+      expect(await setup([], { cli: accentedCli })).toBe(0);
+      expect(out).toContain('already installed');
+      out = '';
+      expect(await setup(['--check'], { cli: accentedCli })).toBe(0);
+      expect(out).toContain(path.join(accented, 'bin', 'board-ai.mjs'));
+      // From another install the garbled path cannot be checked, and is not reported as missing.
+      out = '';
+      expect(await setup(['--check'])).toBe(0);
+      expect(out).toContain('would run instead');
+    });
 
-  it('refuses a folder without server.js unless --force (a git checkout)', async () => {
-    await rm(path.join(dir, 'server.js'));
-    expect(await setup([])).toBe(1);
-    expect(out).toContain('no server.js next to');
-    expect(task).toBeUndefined();
-    expect(await setup(['--force'])).toBe(0);
-    expect(task).toBeDefined();
-  });
+    it('refuses a folder without server.js unless --force (a git checkout)', async () => {
+      await rm(path.join(dir, 'server.js'));
+      expect(await setup([])).toBe(1);
+      expect(out).toContain('no server.js next to');
+      expect(task).toBeUndefined();
+      expect(await setup(['--force'])).toBe(0);
+      expect(task).toBeDefined();
+    });
 
-  it('uses npx from the npx cache and says it fetches the release at each logon', async () => {
-    expect(await setup([], { env: { ...ENV, BOARD_VIA_NPX: '1' }, exists: () => false })).toBe(0);
-    expect(parseTaskXml(task!).arguments).toBe(`--headless cmd.exe /d /c npx --yes ${RELEASE_URL} --no-open`);
-    expect(out).toContain('npx fetches the release again at each logon');
-    out = '';
-    expect(await setup([], { env: { ...ENV, BOARD_VIA_NPX: '1', BOARD_RELEASE_URL: 'http://x y' }, exists: () => false })).toBe(1);
-    expect(out).toContain('not a plain https URL');
-  });
+    it('uses npx from the npx cache and says it fetches the release at each logon', async () => {
+      expect(await setup([], { env: { ...ENV, BOARD_VIA_NPX: '1' }, exists: () => false })).toBe(0);
+      expect(parseTaskXml(task!).arguments).toBe(`--headless cmd.exe /d /c npx --yes ${RELEASE_URL} --no-open`);
+      expect(out).toContain('npx fetches the release again at each logon');
+      out = '';
+      expect(await setup([], { env: { ...ENV, BOARD_VIA_NPX: '1', BOARD_RELEASE_URL: 'http://x y' }, exists: () => false })).toBe(1);
+      expect(out).toContain('not a plain https URL');
+    });
 
-  it('reports schtasks failures', async () => {
-    expect(await setup([], { schtasks: missingRunner })).toBe(1);
-    expect(out).toContain('schtasks.exe was not found');
+    it('reports schtasks failures', async () => {
+      expect(await setup([], { schtasks: missingRunner })).toBe(1);
+      expect(out).toContain('schtasks.exe was not found');
 
-    out = '';
-    expect(await setup([], { schtasks: deniedRunner })).toBe(1);
-    expect(out).toContain('schtasks /Create failed: ERROR: Access is denied.');
+      out = '';
+      expect(await setup([], { schtasks: deniedRunner })).toBe(1);
+      expect(out).toContain('schtasks /Create failed: ERROR: Access is denied.');
 
-    out = '';
-    const existing = taskXml({ name: 'board-ai-alice', user: 'PC\\alice', action: { command: CONHOST, arguments: '' }, workingDirectory: 'C:\\' });
-    const stuck = async (args: string[]) => (args[0] === '/Query' ? ok(existing) : { code: 5, stdout: '', stderr: '', missing: false });
-    expect(await setup(['--remove'], { schtasks: stuck })).toBe(1);
-    expect(out).toContain('schtasks /Delete failed: exit code 5');
-  });
+      out = '';
+      const existing = taskXml({ name: 'board-ai-alice', user: 'PC\\alice', action: { command: CONHOST, arguments: '' }, workingDirectory: 'C:\\' });
+      const stuck = async (args: string[]) => (args[0] === '/Query' ? ok(existing) : { code: 5, stdout: '', stderr: '', missing: false });
+      expect(await setup(['--remove'], { schtasks: stuck })).toBe(1);
+      expect(out).toContain('schtasks /Delete failed: exit code 5');
+    });
 
-  it('works with the default runner arguments', async () => {
-    const result = await windowsTask({ action: 'check', node: NODE, cli: boardCli, env: ENV, schtasks });
-    expect(result).toEqual({ ok: false, lines: ['Windows task "board-ai-alice": not installed (run: board setup --windows).'] });
+    it('works with the default runner arguments', async () => {
+      const result = await windowsTask({ action: 'check', node: NODE, cli: boardCli, env: ENV, schtasks });
+      expect(result).toEqual({ ok: false, lines: ['Windows task "board-ai-alice": not installed (run: board setup --windows).'] });
+    });
   });
 });

@@ -79,7 +79,7 @@ export function launchCommand({ node, cli, env = {}, exists = existsSync }) {
     if (!SAFE_URL.test(url)) throw new Error(`BOARD_RELEASE_URL is not a plain https URL: ${JSON.stringify(url)}`);
     return ['cmd.exe', '/d', '/c', 'npx', '--yes', url, '--no-open'];
   }
-  return [node, path.win32.join(path.win32.dirname(cli), 'bin', 'board-ai.mjs'), '--no-open'];
+  return [node, path.join(path.dirname(cli), 'bin', 'board-ai.mjs'), '--no-open'];
 }
 
 /** The task's executable and argument string: conhost.exe --headless <words...>. */
