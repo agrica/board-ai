@@ -5,6 +5,9 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  // Cleanup the board-ai launcher runs on Ctrl+C / console close (scripts/lib/shutdown.mjs).
+  const { registerShutdown } = await import('./lib/shutdown');
+  registerShutdown();
   const { ensureSourcesStarted } = await import('./lib/sources/runner');
   // Never let a sources problem stop the server from starting.
   await ensureSourcesStarted().catch((error: unknown) => console.error('[board] sources: not started:', error));

@@ -2,9 +2,13 @@ name: Release
 
 # Push a version tag (git tag v0.2.0 && git push origin v0.2.0) to publish a GitHub release
 # with a ready-to-run archive. Tags are only released when the full CI passes.
+# Run the workflow by hand to rehearse the whole pipeline as a dry run: CI, build, smoke tests on
+# Linux and Windows, provenance attestation, release notes and npm publish --dry-run; only the
+# GitHub release and the upload to GitHub Packages are skipped.
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,6 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Tag matches package.json version
+        if: github.event_name == 'push'
         shell: bash
         run: |
           expected="v$(node -p "require('./package.json').version")"
@@ -89,6 +94,10 @@ jobs:
           kill "$pid" 2>/dev/null || true
           if [ -z "$ok" ]; then cat "$RUNNER_TEMP/npx.log"; exit 1; fi
           test -d "$BOARD_HOME" || { echo "launcher did not use BOARD_HOME"; cat "$RUNNER_TEMP/npx.log"; exit 1; }
+      # npm install and npx of board-ai.tgz on free ports: both MCP endpoints (default and a workspace)
+      # must answer initialize and tools/list, and every hashed external must ship in the package.
+      - name: Smoke test MCP from the installed package
+        run: node scripts/smoke-package.mjs release/board-ai.tgz
       # Only the archives travel: the tarball keeps file modes, which an artifact of the folder would lose.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -101,9 +110,30 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Attests and publishes the archives built above; checks out nothing and runs no project code.
-  github-release:
+  # The archive is built on Linux; users also install it on Windows: test that very board-ai.tgz there
+  # before publishing. Checks out the repo for the test script only, with no secret and no write
+  # permission; nothing from this job is published.
+  package-windows:
     needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - run: node scripts/smoke-package.mjs release/board-ai.tgz
+
+  # Attests and publishes the archives built above. Checks out the repository only to read the commit
+  # log for the release notes, and runs no project code.
+  github-release:
+    needs: [build, package-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -111,6 +141,11 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      # Full history and tags: the notes cover the commits since the previous tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
@@ -118,6 +153,22 @@ jobs:
       - name: Check the archives against their checksums
         shell: bash
         run: cd release && sha256sum -c SHA256SUMS.txt
+      # There is no CHANGELOG: the commit messages are the changelog. --generate-notes lists pull
+      # requests, and this repository mostly pushes to main directly, so it would say almost nothing.
+      # On a manual run GITHUB_REF_NAME is the branch, so the notes cover previous-tag..main.
+      - name: Build the release notes from the commit log
+        shell: bash
+        run: |
+          previous=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          if [ -n "$previous" ]; then range="$previous..$GITHUB_REF_NAME"; else range="$GITHUB_REF_NAME"; fi
+          echo "Notes cover $range"
+          {
+            git log --no-merges --format='### %s%n%n%b%n' "$range" | grep -v '^Co-Authored-By:' | cat -s
+            if [ -n "$previous" ]; then
+              printf '**Full Changelog**: %s/%s/compare/%s...%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous" "$GITHUB_REF_NAME"
+            fi
+          } > "$RUNNER_TEMP/release-notes.md"
+          cat "$RUNNER_TEMP/release-notes.md"
       # Lets users check an archive was built by this workflow from this tag:
       # gh attestation verify <file> -R agrica/board-ai
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -127,12 +178,13 @@ jobs:
             release/board-ai-*.zip
             release/board-ai.tgz
       - name: Publish the GitHub release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" release/board-ai-*.tar.gz release/board-ai-*.zip release/board-ai.tgz release/SHA256SUMS.txt \
-            --title "Board AI $GITHUB_REF_NAME" --generate-notes --verify-tag
+            --title "Board AI $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md" --verify-tag
 
   # Publishes the very tarball attached to the release to GitHub Packages (npm registry) as
   # @agrica/board-ai. Checks out nothing and runs no project code: --ignore-scripts, and the
@@ -162,5 +214,9 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
         # ./ makes it a file: "release/board-ai.tgz" alone reads as the GitHub repo release/board-ai.tgz.
-        run: npm publish ./release/board-ai.tgz --ignore-scripts
+        # A manual run only rehearses it: --dry-run uploads nothing.
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then dry="--dry-run"; else dry=""; fi
+          npm publish ./release/board-ai.tgz --ignore-scripts $dry
 

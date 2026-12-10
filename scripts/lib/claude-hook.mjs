@@ -19,6 +19,15 @@
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { errorCode, errorMessage, isObject } from './errors.mjs';
+
+/** @import { McpClient, ToolCallResult } from './types.d.mts' */
+/**
+ * A task of the Task tools' list, as kept in the state file.
+ * @typedef {{ id: string, subject: string, status?: unknown, activeForm?: unknown }} Task
+ */
+/** @typedef {Record<PropertyKey, unknown>} JsonObject */
+/** @typedef {{ content?: unknown, status?: unknown, activeForm?: unknown }} Todo */
 
 export const DEFAULT_BOARD = 'session';
 export const HOOK_TIMEOUT_MS = 3000;
@@ -33,41 +42,67 @@ const COLUMNS = [
   { id: 'en-cours', label: 'En cours', status: 'info' },
   { id: 'fait', label: 'Fait', status: 'ok' },
 ];
-const COLUMN_OF = { pending: 'a-faire', in_progress: 'en-cours', completed: 'fait' };
+// A Map, not an object literal: a status such as "constructor" must not find Object.prototype members.
+const COLUMN_OF = new Map([
+  ['pending', 'a-faire'],
+  ['in_progress', 'en-cours'],
+  ['completed', 'fait'],
+]);
 const STATUSES = new Set(['pending', 'in_progress', 'completed']);
 
+/**
+ * @param {unknown} value
+ * @param {number} max
+ */
 const text = (value, max) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined);
-const obj = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : undefined);
-/** Task ids are strings in the docs; a number is accepted too. */
+/**
+ * @param {unknown} value
+ * @returns {JsonObject | undefined}
+ */
+const obj = (value) => (isObject(value) && !Array.isArray(value) ? value : undefined);
+/**
+ * Task ids are strings in the docs; a number is accepted too.
+ * @param {unknown} value
+ */
 const taskId = (value) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 100) : typeof value === 'number' ? String(value) : undefined);
 
-/** The parts of a hook payload this command uses, or null when it is not JSON at all. */
+/**
+ * The parts of a hook payload this command uses, or null when it is not JSON at all.
+ * @param {string} raw
+ */
 export function parseHookInput(raw) {
+  /** @type {unknown} */
   let data;
   try {
     data = JSON.parse(raw);
   } catch {
     return null;
   }
-  if (!data || typeof data !== 'object') return null;
+  if (!isObject(data)) return null;
+  /** @type {JsonObject} */
   const toolInput = obj(data.tool_input) ?? {};
-  const todos = Array.isArray(toolInput.todos) ? toolInput.todos.filter((t) => t && typeof t === 'object') : undefined;
+  /** @type {JsonObject} */
+  const toolResponse = obj(data.tool_response) ?? {};
+  const todos = Array.isArray(toolInput.todos) ? toolInput.todos.filter(isObject) : undefined;
   return {
     event: typeof data.hook_event_name === 'string' ? data.hook_event_name : undefined,
     tool: typeof data.tool_name === 'string' ? data.tool_name : undefined,
     session: text(data.session_id, 200),
     todos,
     toolInput,
-    toolResponse: obj(data.tool_response) ?? {},
+    toolResponse,
     cwd: typeof data.cwd === 'string' ? data.cwd : undefined,
     message: text(data.last_assistant_message, 300),
   };
 }
 
-/** The kanban of the plan and its progress bar, from TodoWrite-shaped items ({content, status, activeForm}). */
+/**
+ * The kanban of the plan and its progress bar, from TodoWrite-shaped items ({content, status, activeForm}).
+ * @param {Todo[]} todos
+ */
 export function planCards(todos) {
   const items = todos.slice(0, MAX_TASKS).map((t) => {
-    const column = COLUMN_OF[t.status] ?? 'a-faire';
+    const column = (typeof t.status === 'string' && COLUMN_OF.get(t.status)) || 'a-faire';
     const label = text(t.content, 200) ?? text(t.activeForm, 200) ?? '(sans titre)';
     const doing = column === 'en-cours' ? text(t.activeForm, 1000) : undefined;
     return { label, column, ...(doing && doing !== label && { description: doing }) };
@@ -88,24 +123,42 @@ export function planCards(todos) {
  *   TaskList   response {tasks: [{id, subject, status}]}: the whole list
  *   TaskGet    response {task: {id, subject, status} | null}
  */
-/** Copies the known fields of a Task tool input or task record onto a task of the list. */
+/**
+ * Copies the known fields of a Task tool input or task record onto a task of the list.
+ * @param {Task} target
+ * @param {JsonObject} from
+ */
 function merge(target, from) {
   const subject = text(from.subject, 200);
   const activeForm = text(from.activeForm, 1000);
   if (subject) target.subject = subject;
   if (activeForm) target.activeForm = activeForm;
-  if (STATUSES.has(from.status)) target.status = from.status;
+  if (typeof from.status === 'string' && STATUSES.has(from.status)) target.status = from.status;
 }
 
+/**
+ * @param {Task[]} tasks
+ * @param {string | undefined} tool
+ * @param {JsonObject} input
+ * @param {JsonObject} response
+ * @returns {Task[] | undefined}
+ */
 export function applyTaskTool(tasks, tool, input, response) {
   const list = tasks.map((t) => ({ ...t }));
+  /** @param {string} id */
   const find = (id) => list.find((t) => t.id === id);
+  /** @param {Task} task */
+  const add = (task) => {
+    list.push(task);
+    return task;
+  };
   if (tool === 'TaskCreate') {
+    /** @type {JsonObject} */
     const created = obj(response.task) ?? {};
     const id = taskId(created.id) ?? `#${list.length + 1}`;
     const subject = text(created.subject, 200) ?? text(input.subject, 200);
     if (!subject) return undefined;
-    const task = find(id) ?? (list.push({ id, subject, status: 'pending' }), list.at(-1));
+    const task = find(id) ?? add({ id, subject, status: 'pending' });
     merge(task, { ...input, subject, status: 'pending' });
     return list.slice(-MAX_TASKS);
   }
@@ -128,7 +181,9 @@ export function applyTaskTool(tasks, tool, input, response) {
       const t = obj(raw);
       const id = taskId(t?.id);
       if (!t || !id) return [];
-      const task = { id, subject: text(t.subject, 200) ?? `Tâche ${id}`, status: 'pending', ...(find(id)?.activeForm && { activeForm: find(id).activeForm }) };
+      const activeForm = find(id)?.activeForm;
+      /** @type {Task} */
+      const task = { id, subject: text(t.subject, 200) ?? `Tâche ${id}`, status: 'pending', ...(activeForm ? { activeForm } : {}) };
       merge(task, { status: t.status });
       return [task];
     }).slice(0, MAX_TASKS);
@@ -137,15 +192,20 @@ export function applyTaskTool(tasks, tool, input, response) {
     const got = obj(response.task);
     const id = taskId(got?.id);
     if (!got || !id) return undefined;
-    const task = find(id) ?? (list.push({ id, subject: text(got.subject, 200) ?? `Tâche ${id}`, status: 'pending' }), list.at(-1));
+    const task = find(id) ?? add({ id, subject: text(got.subject, 200) ?? `Tâche ${id}`, status: 'pending' });
     merge(task, got);
     return list.slice(-MAX_TASKS);
   }
   return undefined;
 }
 
+/** @param {Task[]} tasks */
 export const tasksAsTodos = (tasks) => tasks.map((t) => ({ content: t.subject, status: t.status, activeForm: t.activeForm }));
 
+/**
+ * @param {{ event?: string, message?: string }} input
+ * @param {Date} now
+ */
 export function journalEvent(input, now) {
   const sub = input.event === 'SubagentStop';
   return { time: now.toISOString(), label: sub ? 'Sous-agent terminé' : 'Réponse terminée', status: 'ok', ...(input.message && { description: input.message }) };
@@ -154,6 +214,11 @@ export function journalEvent(input, now) {
 /** Where the Task tools' list of each session is kept between hook runs. */
 export const defaultStateDir = () => path.join(os.tmpdir(), 'board-ai-claude-hook');
 
+/**
+ * @param {string} dir
+ * @param {string} board
+ * @param {string | undefined} session
+ */
 const stateFile = (dir, board, session) => path.join(dir, `${board}--${(session ?? 'default').replace(/[^\w.-]/g, '_').slice(0, 100)}.json`);
 
 /**
@@ -164,18 +229,29 @@ const stateFile = (dir, board, session) => path.join(dir, `${board}--${(session 
 const BUSY = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
 let tmpCount = 0;
 
-/** rename, retried while Windows (indexer, antivirus) briefly holds the target. */
+/**
+ * rename, retried while Windows (indexer, antivirus) briefly holds the target.
+ * @param {string} from
+ * @param {string} to
+ */
 async function renameRetry(from, to, tries = 10) {
   for (let i = 1; ; i++) {
     try {
       return await rename(from, to);
     } catch (error) {
-      if (i >= tries || !BUSY.has(error.code)) throw error;
+      if (i >= tries || !BUSY.has(errorCode(error) ?? '')) throw error;
       await new Promise((resolve) => setTimeout(resolve, 10 * i));
     }
   }
 }
 
+/**
+ * @template T
+ * @param {string} file
+ * @param {() => Promise<T>} fn
+ * @param {{ waitMs?: number, staleMs?: number, retryMs?: number }} [options]
+ * @returns {Promise<T>}
+ */
 export async function withLock(file, fn, { waitMs = 1500, staleMs = 5000, retryMs = 15 } = {}) {
   const lock = `${file}.lock`;
   const start = Date.now();
@@ -186,7 +262,7 @@ export async function withLock(file, fn, { waitMs = 1500, staleMs = 5000, retryM
       held = true;
     } catch (error) {
       // Windows reports a lock directory still being deleted as EPERM/EACCES: busy, not broken.
-      if (!BUSY.has(error.code)) throw error;
+      if (!BUSY.has(errorCode(error) ?? '')) throw error;
       const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
       if (age > staleMs) await rm(lock, { recursive: true, force: true });
       else if (Date.now() - start > waitMs) break;
@@ -200,47 +276,76 @@ export async function withLock(file, fn, { waitMs = 1500, staleMs = 5000, retryM
   }
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is Task}
+ */
+const isTask = (value) => isObject(value) && typeof value.id === 'string' && typeof value.subject === 'string';
+
+/**
+ * @param {string} file
+ * @returns {Promise<Task[]>}
+ */
 async function readTasks(file) {
   try {
+    /** @type {unknown} */
     const data = JSON.parse(await readFile(file, 'utf8'));
-    return Array.isArray(data?.tasks) ? data.tasks.filter((t) => t && typeof t.id === 'string' && typeof t.subject === 'string') : [];
+    return isObject(data) && Array.isArray(data.tasks) ? data.tasks.filter(isTask) : [];
   } catch {
     return [];
   }
 }
 
+/**
+ * @param {string} file
+ * @param {Task[]} tasks
+ */
 async function writeTasks(file, tasks) {
   const tmp = `${file}.${process.pid}.${++tmpCount}.tmp`;
   await writeFile(tmp, JSON.stringify({ tasks }), 'utf8');
   await renameRetry(tmp, file);
 }
 
-/** Title of a session board, from the project folder. */
+/**
+ * Title of a session board, from the project folder.
+ * @param {{ cwd?: string }} input
+ */
 const sessionTitle = (input) => {
   const project = input.cwd ? input.cwd.split(/[\\/]/).filter(Boolean).pop() : undefined;
   return (project ? `Session Claude Code · ${project}` : 'Session Claude Code').slice(0, 120);
 };
 
-/** A write that created the board (version 1) gets its title: the only extra call. */
+/**
+ * A write that created the board (version 1) gets its title: the only extra call.
+ * @param {McpClient} client
+ * @param {string} board
+ * @param {{ cwd?: string }} input
+ * @param {ToolCallResult | undefined} reply
+ */
 async function titled(client, board, input, reply) {
   if (reply?.structured?.version === 1) await client.callTool('board_configure', { board, title: sessionTitle(input) });
 }
 
-const isMissing = (error) => /does not exist|is not on board/.test(String(error?.message));
+/** @param {unknown} error */
+const isMissing = (error) => /does not exist|is not on board/.test(errorMessage(error));
 
-/** Applies one hook event to the board. Returns what it did, for tests and --verbose runs. */
+/**
+ * Applies one hook event to the board. Returns what it did, for tests and --verbose runs.
+ * @param {{ raw: string, board?: string, client: McpClient, now?: Date, stateDir?: string }} options
+ * @returns {Promise<string>}
+ */
 export async function claudeHook({ raw, board = DEFAULT_BOARD, client, now = new Date(), stateDir = defaultStateDir() }) {
   const input = parseHookInput(raw);
   if (!input) return 'ignored: not JSON';
-  const isTodo = input.tool === 'TodoWrite' && input.todos !== undefined;
-  const isTask = TASK_TOOLS.has(input.tool) && (input.event === undefined || input.event === 'PostToolUse');
+  const todos = input.tool === 'TodoWrite' ? input.todos : undefined;
+  const isTaskTool = input.tool !== undefined && TASK_TOOLS.has(input.tool) && (input.event === undefined || input.event === 'PostToolUse');
   const isStop = input.event === 'Stop' || input.event === 'SubagentStop';
 
-  if (isTodo) {
-    await titled(client, board, input, await client.callTool('board_put_cards', { board, cards: planCards(input.todos) }));
+  if (todos) {
+    await titled(client, board, input, await client.callTool('board_put_cards', { board, cards: planCards(todos) }));
     return 'plan updated';
   }
-  if (isTask) {
+  if (isTaskTool) {
     await mkdir(stateDir, { recursive: true });
     const file = stateFile(stateDir, board, input.session);
     // The lock is held through the write, so the board always ends with the newest list.
@@ -265,6 +370,7 @@ export async function claudeHook({ raw, board = DEFAULT_BOARD, client, now = new
   return 'journal updated';
 }
 
+/** @param {string} p */
 const slash = (p) => p.replaceAll('\\', '/');
 
 /**
@@ -273,6 +379,7 @@ const slash = (p) => p.replaceAll('\\', '/');
  * runs from npm's npx cache, which npm may clear); node and cli build [node, cli] when it is absent.
  * "async": true lets Claude go on without waiting for the hook (its timeout is then not enforced,
  * the CLI bounds itself to HOOK_TIMEOUT_MS).
+ * @param {{ node: string, cli: string, prefix?: string[], board?: string }} options
  */
 export function hookSettings({ node, cli, prefix = [node, cli], board = DEFAULT_BOARD }) {
   const command = `${prefix.map((word) => `"${slash(word)}"`).join(' ')} claude-hook --board ${board}`;
@@ -284,12 +391,16 @@ export function hookSettings({ node, cli, prefix = [node, cli], board = DEFAULT_
  * What is outdated in a Claude Code settings object's claude-hook entries: [] when they are current,
  * undefined when it runs no claude-hook at all. Older versions ran synchronously (Claude waited
  * for 4 or 5 HTTP requests on every turn) and only for TodoWrite.
+ * @param {unknown} settings
+ * @returns {string[] | undefined}
  */
 export function hookConfigIssues(settings) {
   const hooks = obj(obj(settings)?.hooks);
   if (!hooks) return undefined;
   let found = false;
+  /** @type {Set<string>} */
   const issues = new Set();
+  /** @type {Set<string>} */
   const covered = new Set();
   for (const [event, groups] of Object.entries(hooks)) {
     if (!Array.isArray(groups)) continue;
@@ -300,6 +411,7 @@ export function hookConfigIssues(settings) {
         found = true;
         if (h.async !== true) issues.add('runs synchronously (Claude waits for it)');
         if (event === 'PostToolUse') {
+          /** @type {string} */
           const matcher = typeof group.matcher === 'string' ? group.matcher : '';
           for (const tool of PLAN_TOOLS) if (matcher === '' || matcher === '*' || matcher.split(/[|,]/).map((m) => m.trim()).includes(tool)) covered.add(tool);
         }

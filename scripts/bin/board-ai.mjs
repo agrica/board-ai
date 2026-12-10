@@ -5,17 +5,30 @@
  */
 import { execFile } from 'node:child_process';
 import { launch } from '../lib/launcher.mjs';
+import { installShutdown } from '../lib/shutdown.mjs';
+
+/** Releases the start lock (data folder, launcher-<port>.lock) once the launch holds it. */
+let releaseLock = () => {};
 
 const code = await launch(process.argv.slice(2), {
   env: process.env,
-  out: (text) => process.stdout.write(text),
-  err: (text) => process.stderr.write(text),
+  out: (/** @type {string} */ text) => process.stdout.write(text),
+  err: (/** @type {string} */ text) => process.stderr.write(text),
   exec: execFile,
   fetch: globalThis.fetch,
-  // The start lock (data folder, launcher-<port>.lock) goes with the server process.
-  onExit: (release) => process.on('exit', release),
+  // The lock goes with the server: released when it stops listening, on shutdown, and at exit.
+  onExit: (/** @type {() => void} */ release) => {
+    releaseLock = release;
+    process.on('exit', release);
+  },
   // Imported only when needed: "board-ai backup" must not need (or start) the server bundle.
-  startServer: () => import(new URL('../server.js', import.meta.url).href),
-  runCli: async (argv) => (await import('../board.mjs')).run(argv),
+  startServer: () => {
+    // Next's own signal handler waits for every connection, SSE streams included, before it exits:
+    // lib/shutdown.mjs handles Ctrl+C, console close and SIGTERM instead.
+    process.env.NEXT_MANUAL_SIG_HANDLE = 'true';
+    installShutdown({ port: Number(process.env.PORT), release: () => releaseLock() });
+    return import(new URL('../server.js', import.meta.url).href);
+  },
+  runCli: async (/** @type {string[]} */ argv) => (await import('../board.mjs')).run(argv),
 });
 process.exitCode = code;

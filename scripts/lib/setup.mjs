@@ -13,7 +13,12 @@ import { chmod, copyFile, mkdir, readFile, rename, stat, writeFile } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 import { hookConfigIssues } from './claude-hook.mjs';
+import { errorCode, errorMessage, isObject } from './errors.mjs';
 import { cliPrefix, missingFiles } from './invocation.mjs';
+
+/** @import { Env } from './types.d.mts' */
+/** @typedef {{ code: number, stdout: string, stderr: string, missing: boolean }} ClaudeResult */
+/** @typedef {Record<PropertyKey, unknown>} JsonObject */
 
 export const SERVER_NAME = 'board';
 
@@ -37,17 +42,22 @@ export function resolveClaude({ env = process.env, platform = process.platform, 
 /**
  * Runs the claude CLI. cwd is the home folder so a project's .mcp.json does not answer for the user scope.
  * @param {string[]} args
- * @param {{ exec?: (file: string, args: string[], options: object, callback: (error: any, stdout?: string, stderr?: string) => void) => unknown, cwd?: string, command?: string }} [options]
+ * @param {{ exec?: (file: string, args: string[], options: object, callback: (error: unknown, stdout?: string, stderr?: string) => void) => unknown, cwd?: string, command?: string }} [options]
+ * @returns {Promise<ClaudeResult>}
  */
 export function runClaude(args, { exec = execFile, cwd = os.homedir(), command = resolveClaude() } = {}) {
   return new Promise((resolve) => {
     exec(command, args, { cwd, windowsHide: true, timeout: 30_000 }, (error, stdout = '', stderr = '') => {
-      resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, stdout: String(stdout), stderr: String(stderr), missing: error?.code === 'ENOENT' || error?.code === 'EINVAL' });
+      const code = isObject(error) ? error.code : undefined;
+      resolve({ code: error ? (typeof code === 'number' ? code : -1) : 0, stdout: String(stdout), stderr: String(stderr), missing: code === 'ENOENT' || code === 'EINVAL' });
     });
   });
 }
 
-/** The URL "claude mcp get" reports for a server, if any. */
+/**
+ * The URL "claude mcp get" reports for a server, if any.
+ * @param {string} output
+ */
 export function registeredUrl(output) {
   return /^\s*URL:\s*(\S+)/im.exec(output)?.[1];
 }
@@ -62,38 +72,49 @@ export function desktopConfigPath({ env = process.env, platform = process.platfo
 /**
  * Desktop starts "node board.mjs mcp-bridge", or, when the CLI runs from npm's npx cache (which npm
  * may clear), "npx --yes <release URL> mcp-bridge". Desktop resolves the bare npx on its own PATH.
+ * @param {{ node: string, cli: string, url: string, env?: Env }} options
  */
 export function desktopEntry({ node, cli, url, env = {} }) {
   const [command, ...args] = cliPrefix({ node, cli, env, npx: 'npx' });
   return { command, args: [...args, 'mcp-bridge', '--url', url] };
 }
 
-/** The --url an entry relays to, when it is a board bridge. */
+/**
+ * The --url an entry relays to, when it is a board bridge.
+ * @param {unknown} entry
+ * @returns {unknown}
+ */
 export function bridgeUrl(entry) {
-  const args = Array.isArray(entry?.args) ? entry.args : [];
+  const args = isObject(entry) && Array.isArray(entry.args) ? entry.args : [];
   const i = args.indexOf('--url');
   return args.includes('mcp-bridge') && i >= 0 ? args[i + 1] : undefined;
 }
 
+/**
+ * @param {string} file
+ * @returns {Promise<{ config: JsonObject, servers: JsonObject, existed: boolean }>}
+ */
 async function readDesktop(file) {
   let text;
   try {
     text = await readFile(file, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') return { config: {}, existed: false };
+    if (errorCode(error) === 'ENOENT') return { config: {}, servers: {}, existed: false };
     throw error;
   }
+  /** @type {unknown} */
   let config;
   try {
     config = text.trim() ? JSON.parse(text) : {};
   } catch (error) {
-    throw new Error(`${file} is not valid JSON (${error.message}); fix it by hand first, it was left untouched.`, { cause: error });
+    throw new Error(`${file} is not valid JSON (${errorMessage(error)}); fix it by hand first, it was left untouched.`, { cause: error });
   }
-  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`${file} does not hold a JSON object; it was left untouched.`);
-  if (config.mcpServers !== undefined && (typeof config.mcpServers !== 'object' || config.mcpServers === null || Array.isArray(config.mcpServers))) {
+  if (!isObject(config) || Array.isArray(config)) throw new Error(`${file} does not hold a JSON object; it was left untouched.`);
+  const servers = config.mcpServers;
+  if (servers !== undefined && (!isObject(servers) || Array.isArray(servers))) {
     throw new Error(`${file}: "mcpServers" is not an object; it was left untouched.`);
   }
-  return { config, existed: true };
+  return { config, servers: servers ?? {}, existed: true };
 }
 
 /**
@@ -101,6 +122,11 @@ async function readDesktop(file) {
  * half a config. The config often holds other servers' API keys in their env blocks, so the new
  * file and the .bak keep the original's permissions (owner-only for a new file) instead of the
  * default 0644 a fresh file would get.
+ */
+/**
+ * @param {string} file
+ * @param {JsonObject} config
+ * @param {boolean} existed
  */
 async function writeDesktop(file, config, existed) {
   await mkdir(path.dirname(file), { recursive: true });
@@ -116,9 +142,16 @@ async function writeDesktop(file, config, existed) {
   await rename(tmp, file);
 }
 
+/**
+ * @param {unknown} a
+ * @param {unknown} b
+ */
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The Claude Code settings files that may hold a claude-hook entry: user, then project and local. */
+/**
+ * The Claude Code settings files that may hold a claude-hook entry: user, then project and local.
+ * @param {{ home?: string, cwd?: string }} [options]
+ */
 export function claudeSettingsPaths({ home = os.homedir(), cwd = process.cwd() } = {}) {
   return [path.join(home, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')];
 }
@@ -127,11 +160,14 @@ export function claudeSettingsPaths({ home = os.homedir(), cwd = process.cwd() }
  * setup --check: report lines for the claude-hook entries of these settings files. A file that is
  * missing, unreadable or not JSON is skipped: the hook is optional and this check only looks for
  * an outdated entry (synchronous, or TodoWrite only).
+ * @param {Iterable<string>} files
  */
 export async function checkClaudeHook(files) {
+  /** @type {string[]} */
   const lines = [];
   let ok = true;
   for (const file of new Set(files)) {
+    /** @type {unknown} */
     let settings;
     try {
       settings = JSON.parse(await readFile(file, 'utf8'));
@@ -152,11 +188,16 @@ export async function checkClaudeHook(files) {
 /**
  * One setup action on both targets. Returns report lines and whether everything succeeded.
  * action: 'add' | 'check' | 'remove'.
+ * @param {{ action: 'add' | 'check' | 'remove', url: string, desktop?: boolean, force?: boolean, dryRun?: boolean, node: string, cli: string, env?: Env, exists?: (file: string) => boolean, claude?: (args: string[]) => Promise<ClaudeResult>, ping: () => Promise<unknown>, desktopFile?: string, claudeSettingsFiles?: string[] }} options
+ * @returns {Promise<{ ok: boolean, lines: string[] }>}
  */
 export async function setup({ action, url, desktop, force = false, dryRun = false, node, cli, env = {}, exists = existsSync, claude = runClaude, ping, desktopFile = desktopConfigPath(), claudeSettingsFiles = [] }) {
+  /** @type {string[]} */
   const lines = [];
   let ok = true;
+  /** @param {string} line */
   const say = (line) => lines.push(line);
+  /** @param {string} line */
   const failed = (line) => {
     ok = false;
     lines.push(line);
@@ -169,7 +210,7 @@ export async function setup({ action, url, desktop, force = false, dryRun = fals
       await ping();
       say(`Server: answers at ${url}`);
     } catch (error) {
-      failed(`Server: no answer at ${url} (${error.message})`);
+      failed(`Server: no answer at ${url} (${errorMessage(error)})`);
     }
   }
 
@@ -211,11 +252,10 @@ export async function setup({ action, url, desktop, force = false, dryRun = fals
   // ---- Claude Desktop ----
   if (desktop) {
     try {
-      const { config, existed } = await readDesktop(desktopFile);
-      const servers = config.mcpServers ?? {};
+      const { config, servers, existed } = await readDesktop(desktopFile);
       const entry = servers[SERVER_NAME];
       const wanted = desktopEntry({ node, cli, url, env });
-      const gone = entry ? missingFiles([String(entry.command ?? ''), ...(Array.isArray(entry.args) ? entry.args.map(String) : [])], exists) : [];
+      const gone = isObject(entry) ? missingFiles([String(entry.command ?? ''), ...(Array.isArray(entry.args) ? entry.args.map(String) : [])], exists) : [];
       if (action === 'check') {
         if (!entry) failed(`Claude Desktop: "board" is not in ${desktopFile} (run: board setup --desktop).`);
         else if (bridgeUrl(entry) !== url) failed(`Claude Desktop: "board" does not relay to ${url} (run: board setup --desktop --force).`);
@@ -238,7 +278,7 @@ export async function setup({ action, url, desktop, force = false, dryRun = fals
         say(`Claude Desktop: "board" removed from ${desktopFile} (previous file kept as .bak)`);
       }
     } catch (error) {
-      failed(`Claude Desktop: ${error.message}`);
+      failed(`Claude Desktop: ${errorMessage(error)}`);
     }
   }
   return { ok, lines };

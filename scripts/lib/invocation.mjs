@@ -33,7 +33,10 @@ export function npxPath(node, exists = existsSync) {
   return path.isAbsolute(node) && exists(sibling) ? sibling : 'npx';
 }
 
-/** The release URL to call back: BOARD_RELEASE_URL pins a version (…/download/vX.Y.Z/board-ai.tgz). */
+/**
+ * The release URL to call back: BOARD_RELEASE_URL pins a version (…/download/vX.Y.Z/board-ai.tgz).
+ * @param {Record<string, string | undefined>} [env]
+ */
 export const releaseUrl = (env = {}) => env.BOARD_RELEASE_URL || RELEASE_URL;
 
 /**
@@ -44,12 +47,19 @@ export function cliPrefix({ node, cli, env = {}, npx }) {
   return viaNpx(cli, env) ? [npx ?? npxPath(node), '--yes', releaseUrl(env)] : [node, cli];
 }
 
-/** True for a command that is npx itself (a stable command, no file of ours to check). */
+/**
+ * True for a command that is npx itself (a stable command, no file of ours to check).
+ * @param {string | undefined} command
+ */
 export const isNpx = (command) => /^npx(\.cmd)?$/i.test(path.basename(String(command).replaceAll('\\', '/')));
 
-/** Splits a command line written with sh-style single quotes (as the hook block writes it). */
+/**
+ * Splits a command line written with sh-style single quotes (as the hook block writes it).
+ * @param {string} line
+ * @returns {string[]}
+ */
 export function shellWords(line) {
-  return (String(line).match(/(?:'[^']*'|\\'|[^\s'\\]+)+/g) ?? []).map((word) => word.replace(/'([^']*)'|\\'/g, (_match, inner) => (inner ?? "'")));
+  return (String(line).match(/(?:'[^']*'|\\'|[^\s'\\]+)+/g) ?? []).map((word) => word.replace(/'([^']*)'|\\'/g, (_match, /** @type {string | undefined} */ inner) => inner ?? "'"));
 }
 
 /**

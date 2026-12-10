@@ -340,6 +340,14 @@ describe('git hooks (real git)', () => {
     expect(await readFile(hook('post-merge'), 'utf8')).toBe('#!/usr/bin/env python3\nprint("mine")\n');
   });
 
+  it('leaves a hook alone when its board-ai block lost its end line', async () => {
+    const broken = `#!/bin/sh\n${cli.MARK_START}\necho half a block\n`;
+    await writeFile(hook('post-commit'), broken);
+    expect(await board(['hook', 'install', '--dir', repo], opts())).toBe(1);
+    expect(err).toContain(`post-commit: left untouched, its board-ai block has no "${cli.MARK_END}" line`);
+    expect(await readFile(hook('post-commit'), 'utf8')).toBe(broken);
+  });
+
   it('refuses a board name that is not an id, before touching any hook', async () => {
     expect(await board(['hook', 'install', '--board', 'repo\ntouch pwned', '--dir', repo], opts())).toBe(2);
     expect(err).toContain('Invalid board "repo touch pwned"');

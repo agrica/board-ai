@@ -170,6 +170,8 @@ describe('hook helpers', () => {
     expect(parseHookInput(JSON.stringify({ tool_input: { todos: [null, { content: 'a' }] }, last_assistant_message: 42 }))).toMatchObject({ todos: [{ content: 'a' }], message: undefined });
     expect(planCards([{ content: 'a', status: 'completed' }])[0]?.content.items[0]).toMatchObject({ status: 'ok' });
     expect(planCards([])[0]?.content.items[0]).toMatchObject({ value: 0, max: 1, status: 'info' });
+    // A status naming an Object.prototype member is no column either.
+    expect(planCards([{ content: 'a', status: 'constructor' }])[1]?.content.items[0]).toMatchObject({ column: 'a-faire' });
     expect(parseHookInput(JSON.stringify({ tool_input: [1], tool_response: 'error text' }))).toMatchObject({ toolInput: {}, toolResponse: {} });
   });
 

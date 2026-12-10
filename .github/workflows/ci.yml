@@ -75,6 +75,52 @@ jobs:
       - name: Smoke test the packaged server
         shell: bash
         run: bash scripts/smoke.sh release/board-ai-ci
+      # Ctrl+C (SIGINT) with SSE streams open stops the launcher within 5 s and frees its lock.
+      - name: Shutdown smoke test (Linux)
+        run: node scripts/smoke-shutdown.mjs release/board-ai-ci
+      # The release folder still holds what npm pack drops (symlinks such as .next/node_modules):
+      # install the packed .tgz (npm install and npx) and call both MCP endpoints from it.
+      - name: Pack the npx package
+        shell: bash
+        run: |
+          npm pack ./release/board-ai-ci --pack-destination release
+          mv release/agrica-board-ai-*.tgz release/board-ai.tgz
+      - name: Smoke test the installed package
+        run: node scripts/smoke-package.mjs release/board-ai.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: board-ai-tgz
+          path: release/board-ai.tgz
+          if-no-files-found: error
+          retention-days: 3
+
+  # The package is built on Linux only (as in release.yml) and installed on Windows by users: test
+  # that very .tgz there. A package built on Windows would hide Linux-only packing losses.
+  package-windows:
+    name: Package smoke test (Windows)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: board-ai-tgz
+          path: release
+      # No pnpm install: the script only needs Node and npm.
+      - run: node scripts/smoke-package.mjs release/board-ai.tgz
+      # Same scenario on Windows, from the unpacked .tgz; shut down over IPC (see the script's header).
+      - name: Shutdown smoke test (Windows)
+        shell: bash
+        run: |
+          mkdir -p release/unpacked
+          tar -xzf release/board-ai.tgz -C release/unpacked
+          node scripts/smoke-shutdown.mjs release/unpacked/package
 
   e2e:
     name: E2E
@@ -107,7 +153,7 @@ jobs:
   # touching the repo settings, and a skipped or cancelled leg cannot pass for green.
   ci-ok:
     name: CI OK
-    needs: [test, build, e2e]
+    needs: [test, build, package-windows, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2

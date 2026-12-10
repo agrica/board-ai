@@ -21,17 +21,33 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { errorMessage, isObject } from './errors.mjs';
 import { missingFiles, releaseUrl, viaNpx } from './invocation.mjs';
+
+/** @import { Env } from './types.d.mts' */
+/** @typedef {{ code: number, stdout: string, stderr: string, missing?: boolean }} SchtasksResult */
+/** @typedef {(args: string[]) => Promise<SchtasksResult>} Schtasks */
+/** @typedef {{ command: string, arguments: string }} TaskAction */
+/**
+ * execFile, or a fake with its callback shape.
+ * @typedef {(file: string, args: string[], options: object, callback: (error: unknown, stdout?: Buffer | string, stderr?: Buffer | string) => void) => unknown} Exec
+ */
 
 const MARK = 'Created by board setup --windows.';
 
-/** The task name: one per Windows user, since task names are shared by every user of the machine. */
+/**
+ * The task name: one per Windows user, since task names are shared by every user of the machine.
+ * @param {Env} [env]
+ */
 export function taskName(env = {}) {
   const user = String(env.USERNAME || os.userInfo().username || 'user').replace(/[^A-Za-z0-9._-]/g, '_');
   return `board-ai-${user}`;
 }
 
-/** DOMAIN\user (or just user) for the logon trigger and the principal. */
+/**
+ * DOMAIN\user (or just user) for the logon trigger and the principal.
+ * @param {Env} [env]
+ */
 export function taskUser(env = {}) {
   const user = env.USERNAME || os.userInfo().username;
   return env.USERDOMAIN ? `${env.USERDOMAIN}\\${user}` : user;
@@ -40,6 +56,7 @@ export function taskUser(env = {}) {
 /**
  * One argument quoted for a Windows command line (the CommandLineToArgvW / CRT rules node and most
  * programs parse with): quotes only when needed, backslashes doubled before a quote and at the end.
+ * @param {string} arg
  */
 export function quoteWindowsArg(arg) {
   const text = String(arg);
@@ -82,20 +99,44 @@ export function launchCommand({ node, cli, env = {}, exists = existsSync }) {
   return [node, path.join(path.dirname(cli), 'bin', 'board-ai.mjs'), '--no-open'];
 }
 
-/** The task's executable and argument string: conhost.exe --headless <words...>. */
+/**
+ * The task's executable and argument string: conhost.exe --headless <words...>.
+ * @param {string[]} words
+ * @param {Env} [env]
+ * @returns {TaskAction}
+ */
 export function taskAction(words, env = {}) {
   const conhost = path.win32.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'conhost.exe');
   return { command: conhost, arguments: ['--headless', ...words].map(quoteWindowsArg).join(' ') };
 }
 
-const xmlEscape = (text) => String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
-const xmlUnescape = (text) => String(text).replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/gi, (_m, e) => {
-  const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[e.toLowerCase()];
+const XML_ESCAPES = new Map([
+  ['&', '&amp;'],
+  ['<', '&lt;'],
+  ['>', '&gt;'],
+  ['"', '&quot;'],
+  ["'", '&apos;'],
+]);
+const XML_ENTITIES = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+]);
+/** @param {string} text */
+const xmlEscape = (text) => String(text).replace(/[&<>"']/g, (c) => XML_ESCAPES.get(c) ?? c);
+/** @param {string} text */
+const xmlUnescape = (text) => String(text).replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/gi, (_m, /** @type {string} */ e) => {
+  const named = XML_ENTITIES.get(e.toLowerCase());
   if (named) return named;
-  return String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+  return String.fromCodePoint(e.charAt(1).toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
 });
 
-/** The task definition (Task Scheduler schema 1.2, Windows 7 and later). */
+/**
+ * The task definition (Task Scheduler schema 1.2, Windows 7 and later).
+ * @param {{ name: string, user: string, action: TaskAction, workingDirectory: string }} options
+ */
 export function taskXml({ name, user, action, workingDirectory }) {
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -147,11 +188,15 @@ export function taskXml({ name, user, action, workingDirectory }) {
 `;
 }
 
-/** The parts of a task definition setup compares and reports (from schtasks /Query /XML). */
+/**
+ * The parts of a task definition setup compares and reports (from schtasks /Query /XML).
+ * @param {string} xml
+ */
 export function parseTaskXml(xml) {
+  /** @param {string} name */
   const tag = (name) => {
-    const match = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`).exec(xml);
-    return match ? xmlUnescape(match[1].trim()) : undefined;
+    const inner = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`).exec(xml)?.[1];
+    return inner === undefined ? undefined : xmlUnescape(inner.trim());
   };
   return {
     command: tag('Command'),
@@ -166,14 +211,16 @@ export function parseTaskXml(xml) {
 /**
  * Splits a Windows command line back into arguments (the inverse of quoteWindowsArg), to find the
  * files a task runs.
+ * @param {string} line
  */
 export function splitWindowsArgs(line) {
+  /** @type {string[]} */
   const args = [];
   let current = '';
   let quoted = false;
   let started = false;
   for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+    const ch = line.charAt(i);
     if (ch === '\\') {
       let n = 0;
       while (line[i] === '\\') {
@@ -207,10 +254,14 @@ export function splitWindowsArgs(line) {
   return args;
 }
 
-/** schtasks output: UTF-16 when it starts with a BOM, else UTF-8 when valid, else Latin-1. */
+/**
+ * schtasks output: UTF-16 when it starts with a BOM, else UTF-8 when valid, else Latin-1.
+ * @param {Buffer | Uint8Array | string | null | undefined} buffer
+ */
 export function decodeOutput(buffer) {
   if (typeof buffer === 'string') return buffer;
-  const bytes = Buffer.from(buffer ?? []);
+  if (buffer == null) return '';
+  const bytes = Buffer.from(buffer);
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le');
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -222,23 +273,31 @@ export function decodeOutput(buffer) {
 /**
  * Runs schtasks.exe without a shell.
  * @param {string[]} args
- * @param {{ exec?: (file: string, args: string[], options: object, callback: (error: any, stdout?: Buffer | string, stderr?: Buffer | string) => void) => unknown, env?: Record<string, string | undefined> }} [options]
+ * @param {{ exec?: Exec, env?: Env }} [options]
+ * @returns {Promise<SchtasksResult>}
  */
 export function runSchtasks(args, { exec = execFile, env = process.env } = {}) {
   const command = path.win32.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'schtasks.exe');
   return new Promise((resolve) => {
     exec(command, args, { windowsHide: true, timeout: 30_000, encoding: 'buffer' }, (error, stdout, stderr) => {
+      const code = isObject(error) ? error.code : undefined;
       resolve({
-        code: error ? (typeof error.code === 'number' ? error.code : -1) : 0,
+        code: error ? (typeof code === 'number' ? code : -1) : 0,
         stdout: decodeOutput(stdout),
         stderr: decodeOutput(stderr),
-        missing: error?.code === 'ENOENT',
+        missing: code === 'ENOENT',
       });
     });
   });
 }
 
-/** Writes the definition as UTF-16 LE with a BOM (what schtasks /XML reads) and registers it. */
+/**
+ * Writes the definition as UTF-16 LE with a BOM (what schtasks /XML reads) and registers it.
+ * @param {Schtasks} schtasks
+ * @param {string} name
+ * @param {string} xml
+ * @param {boolean} replace
+ */
 async function createTask(schtasks, name, xml, replace) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'board-task-'));
   try {
@@ -254,21 +313,33 @@ async function createTask(schtasks, name, xml, replace) {
  * schtasks prints in the console's OEM code page, which Node cannot decode for most locales: text
  * is compared with non-ASCII characters masked, so a path such as C:\Users\Jérôme still matches.
  */
+/** @param {string | undefined} text */
 const masked = (text) => String(text ?? '').replace(/[^\t\n\r -~]/g, '?');
+/** @typedef {{ command?: string, arguments: string }} ActionText */
+/**
+ * @param {ActionText} a
+ * @param {ActionText} b
+ */
 const sameAction = (a, b) => masked(a.command).toLowerCase() === masked(b.command).toLowerCase() && masked(a.arguments) === masked(b.arguments);
 
+/** @param {ActionText} task */
 const describeCommand = (task) => [quoteWindowsArg(task.command ?? ''), task.arguments].filter(Boolean).join(' ');
+/** @param {SchtasksResult} result */
 const failure = (result) => (result.stderr || result.stdout).trim() || `exit code ${result.code}`;
 
 /**
  * One action on the logon task. action: 'add' | 'check' | 'remove'. Returns report lines and
  * whether everything succeeded.
- * @param {{ action: 'add' | 'check' | 'remove', node: string, cli: string, env?: Record<string, string | undefined>, force?: boolean, dryRun?: boolean, exists?: (file: string) => boolean, schtasks?: (args: string[]) => Promise<{ code: number, stdout: string, stderr: string, missing?: boolean }>, home?: string }} options
+ * @param {{ action: 'add' | 'check' | 'remove', node: string, cli: string, env?: Env, force?: boolean, dryRun?: boolean, exists?: (file: string) => boolean, schtasks?: Schtasks, home?: string }} options
+ * @returns {Promise<{ ok: boolean, lines: string[] }>}
  */
 export async function windowsTask({ action, node, cli, env = {}, force = false, dryRun = false, exists = existsSync, schtasks = (args) => runSchtasks(args, { env }), home = os.homedir() }) {
+  /** @type {string[]} */
   const lines = [];
   let ok = true;
+  /** @param {string} line */
   const say = (line) => lines.push(line);
+  /** @param {string} line */
   const failed = (line) => {
     ok = false;
     lines.push(line);
@@ -280,7 +351,9 @@ export async function windowsTask({ action, node, cli, env = {}, force = false, 
   if (query.missing) return { ok: false, lines: ['Windows task: schtasks.exe was not found.'] };
   let current = query.code === 0 ? parseTaskXml(query.stdout) : undefined;
 
+  /** @type {string[] | undefined} */
   let words;
+  /** @type {unknown} */
   let wantedError;
   try {
     words = launchCommand({ node, cli, env, exists });
@@ -321,7 +394,7 @@ export async function windowsTask({ action, node, cli, env = {}, force = false, 
     return { ok, lines };
   }
 
-  if (!wanted) return { ok: false, lines: [`${label}: ${wantedError.message}`] };
+  if (!wanted) return { ok: false, lines: [`${label}: ${errorMessage(wantedError)}`] };
   const npx = viaNpx(cli, env);
   // A git checkout has no server.js next to bin/ (only a release does): the task would fail at every logon.
   if (!npx && !exists(path.join(path.dirname(cli), 'server.js')) && !force) {

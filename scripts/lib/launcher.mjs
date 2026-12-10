@@ -3,15 +3,63 @@
  * tests to fakes). It starts the release server on loopback with the user's data in a stable
  * folder, or forwards any other command to the board CLI. Node only, no dependencies.
  */
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { unlinkSync } from 'node:fs';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readFileSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { errorCause, errorCode, errorMessage, isObject } from './errors.mjs';
 import { RELEASE_URL } from './invocation.mjs';
 
+/**
+ * Only what the launcher reads of a response: probeBoard checks ok and the JSON body itself, so a
+ * fake (or a real fetch) may resolve anything.
+ * @typedef {(url: string, init?: RequestInit) => Promise<unknown>} FetchLike
+ */
+/**
+ * @typedef {{ command: 'start', port: string | undefined, open: boolean }
+ *   | { command: 'help' } | { command: 'data-dir' } | { command: 'cli', argv: string[] }} LauncherArgs
+ */
+/**
+ * What launch needs from the process (the bin script passes the real ones, the tests fakes).
+ * @typedef {object} LaunchDeps
+ * @property {Record<string, string | undefined>} env mutated: the server and the CLI read process.env
+ * @property {(text: string) => unknown} out
+ * @property {(text: string) => unknown} err
+ * @property {(file: string, args: string[], callback: (error: Error | null) => void) => unknown} exec
+ * @property {FetchLike} [fetch]
+ * @property {() => Promise<unknown>} startServer
+ * @property {(argv: string[]) => Promise<number>} runCli
+ * @property {(release: () => void) => unknown} [onExit]
+ * @property {string} [platform]
+ * @property {string} [home]
+ * @property {string} [nodeVersion]
+ * @property {number} [timeoutMs]
+ * @property {(ms: number) => Promise<unknown>} [sleep]
+ * @property {(file: string, opts?: LockOptions) => Promise<LockResult>} [acquireLock]
+ * @property {(port: string) => Promise<boolean>} [portFree]
+ * @property {() => number} [now]
+ */
+/**
+ * What a start lock holds: the launch that took it, when, for which port. Older launchers wrote
+ * the bare pid (startedAt then comes from the file's modification time).
+ * @typedef {{ pid: number, startedAt?: number, port?: number }} LockRecord
+ */
+/**
+ * @typedef {{ pid?: number, port?: number, now?: () => number, alive?: (pid: number) => boolean, takeOver?: { pid: number, startedAt?: number } }} LockOptions
+ * @typedef {{ held: true, release: () => void } | { held: false, owner?: number, startedAt?: number }} LockResult
+ */
+
+/** @type {[major: number, minor: number]} */
 export const NODE_MIN = [24, 0];
 export const DEFAULT_PORT = 3333;
+/**
+ * How long a start lock held by a live process counts as valid while its board does not answer
+ * yet: a cold start of the release server takes a few seconds, never a minute. Past that, a lock
+ * whose port does not answer as a board is abandoned (a server that stopped listening but whose
+ * process lingers, or a pid that Windows gave to another program).
+ */
+export const LOCK_STARTUP_MS = 60_000;
 /** The "name" of the board's web manifest (src/app/manifest.ts): how a launch recognises a running board-ai. */
 export const BOARD_NAME = 'Board AI';
 
@@ -53,6 +101,9 @@ export function userDataDir(env = process.env, platform = process.platform, home
 /**
  * Data locations for the server and the CLI, filled in only where the user set nothing: a
  * variable already set always wins, so an existing setup keeps its folders.
+ * @param {Record<string, string | undefined>} env
+ * @param {string} dir
+ * @returns {Record<string, string>}
  */
 export function dataEnv(env, dir) {
   const files = {
@@ -65,13 +116,18 @@ export function dataEnv(env, dir) {
   return Object.fromEntries(Object.entries(files).filter(([key]) => !env[key]));
 }
 
+/**
+ * @param {string[]} argv
+ * @returns {LauncherArgs}
+ */
 export function parseLauncherArgs(argv) {
   const [first, ...rest] = argv;
   if (first === undefined || first === 'start' || first.startsWith('--')) {
     const args = first === 'start' ? rest : argv;
+    /** @type {LauncherArgs & { command: 'start' }} */
     const out = { command: 'start', port: undefined, open: true };
     for (let i = 0; i < args.length; i++) {
-      const arg = args[i];
+      const arg = args[i] ?? '';
       if (arg === '--no-open') out.open = false;
       else if (arg === '--port') out.port = args[++i];
       else if (arg.startsWith('--port=')) out.port = arg.slice('--port='.length);
@@ -88,7 +144,12 @@ export function parseLauncherArgs(argv) {
   return { command: 'cli', argv: first === 'help-cli' ? ['help', ...rest] : argv };
 }
 
-/** The command that opens a URL in the default browser, without a shell. */
+/**
+ * The command that opens a URL in the default browser, without a shell.
+ * @param {string} url
+ * @param {string} [platform]
+ * @returns {[file: string, args: string[]]}
+ */
 export function openCommand(url, platform = process.platform) {
   // start's first quoted argument is the window title; the URL is ours (loopback + port), not user text.
   if (platform === 'win32') return ['cmd', ['/c', 'start', '""', url]];
@@ -99,7 +160,7 @@ export function openCommand(url, platform = process.platform) {
 /**
  * Polls until the server answers (any HTTP status), up to timeoutMs; false if it never does.
  * @param {string} url
- * @param {{ fetch?: (url: string, init?: object) => Promise<unknown>, timeoutMs?: number, intervalMs?: number, sleep?: (ms: number) => Promise<unknown> }} [opts]
+ * @param {{ fetch?: FetchLike, timeoutMs?: number, intervalMs?: number, sleep?: (ms: number) => Promise<unknown> }} [opts]
  */
 export async function waitForServer(url, { fetch = globalThis.fetch, timeoutMs = 30_000, intervalMs = 250, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -119,7 +180,7 @@ export async function waitForServer(url, { fetch = globalThis.fetch, timeoutMs =
  * refused: nothing listens) or 'other' (anything else: another server, a non-HTTP service, no answer
  * in time). The manifest is a static route that every board-ai serves, dev or release.
  * @param {string} url the board's base URL, e.g. http://127.0.0.1:3333/
- * @param {{ fetch?: (url: string, init?: object) => Promise<any>, timeoutMs?: number }} [opts]
+ * @param {{ fetch?: FetchLike, timeoutMs?: number }} [opts]
  * @returns {Promise<'board' | 'free' | 'other'>}
  */
 export async function probeBoard(url, { fetch = globalThis.fetch, timeoutMs = 5_000 } = {}) {
@@ -127,12 +188,14 @@ export async function probeBoard(url, { fetch = globalThis.fetch, timeoutMs = 5_
   try {
     response = await fetch(new URL('manifest.webmanifest', url).href, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
   } catch (error) {
-    const code = error?.cause?.code ?? error?.code;
+    const code = errorCode(errorCause(error)) ?? errorCode(error);
     return code === 'ECONNREFUSED' ? 'free' : 'other';
   }
   try {
+    if (!isObject(response) || typeof response.json !== 'function') return 'other';
+    /** @type {unknown} */
     const body = await response.json();
-    return response.ok && body?.name === BOARD_NAME ? 'board' : 'other';
+    return response.ok === true && isObject(body) && body.name === BOARD_NAME ? 'board' : 'other';
   } catch {
     return 'other';
   }
@@ -142,7 +205,7 @@ export async function probeBoard(url, { fetch = globalThis.fetch, timeoutMs = 5_
  * Polls probeBoard until a board-ai answers, up to timeoutMs; false if none does (still 'free' or
  * taken by something else).
  * @param {string} url
- * @param {{ fetch?: (url: string, init?: object) => Promise<any>, timeoutMs?: number, intervalMs?: number, sleep?: (ms: number) => Promise<unknown> }} [opts]
+ * @param {{ fetch?: FetchLike, timeoutMs?: number, intervalMs?: number, sleep?: (ms: number) => Promise<unknown> }} [opts]
  */
 export async function waitForBoard(url, { fetch = globalThis.fetch, timeoutMs = 30_000, intervalMs = 250, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -153,51 +216,112 @@ export async function waitForBoard(url, { fetch = globalThis.fetch, timeoutMs = 
   }
 }
 
-/** True when a process with this id exists (EPERM: it exists but belongs to someone else). */
+/**
+ * True when a process with this id exists (EPERM: it exists but belongs to someone else).
+ * @param {number} pid
+ */
 export function pidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return error?.code === 'EPERM';
+    return errorCode(error) === 'EPERM';
   }
 }
 
 /**
- * Takes the start lock of one port: a file holding the pid of the launch that is starting (then
- * running) the server, so two launches at the same moment start one server. A lock whose process
- * is gone is stale and taken over. held: false with owner when a live launch holds it.
- * @param {string} file
- * @param {{ pid?: number, alive?: (pid: number) => boolean }} [opts]
- * @returns {Promise<{ held: true, release: () => void } | { held: false, owner?: number }>}
+ * Reads a start lock: JSON {pid, startedAt, port}, or the bare pid older launchers wrote.
+ * @param {string} text
+ * @returns {LockRecord | null}
  */
-export async function acquireLock(file, { pid = process.pid, alive = pidAlive } = {}) {
+export function parseLock(text) {
+  const trimmed = text.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) > 0 ? { pid: Number(trimmed) } : null;
+  try {
+    /** @type {unknown} */
+    const data = JSON.parse(trimmed);
+    if (!isObject(data) || !Number.isInteger(data.pid) || Number(data.pid) <= 0) return null;
+    /** @type {LockRecord} */
+    const record = { pid: Number(data.pid) };
+    if (typeof data.startedAt === 'number' && Number.isFinite(data.startedAt)) record.startedAt = data.startedAt;
+    if (typeof data.port === 'number') record.port = data.port;
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Takes the start lock of one port: a file holding {pid, startedAt, port} of the launch that is
+ * starting (then running) the server, so two launches at the same moment start one server. A
+ * lock whose process is gone (or unreadable) is stale and taken over at once. held: false with
+ * the owner's pid and start time when a live launch holds it: the caller decides whether that
+ * lock is still valid (see launch) and may take it over by passing takeOver, which removes the
+ * lock only if it still holds that same owner (another launch may have taken it over meanwhile).
+ * @param {string} file
+ * @param {LockOptions} [opts]
+ * @returns {Promise<LockResult>}
+ */
+export async function acquireLock(file, { pid = process.pid, port, now = Date.now, alive = pidAlive, takeOver } = {}) {
   await mkdir(path.dirname(file), { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    /** @type {LockRecord} */
+    const record = { pid, startedAt: now() };
+    if (port !== undefined) record.port = port;
+    const content = JSON.stringify(record);
     try {
-      await writeFile(file, String(pid), { flag: 'wx' });
-      // Synchronous: it runs from process.on('exit'), where async work never finishes.
-      return { held: true, release: () => { try { unlinkSync(file); } catch { /* already gone */ } } };
+      await writeFile(file, content, { flag: 'wx' });
+      // Synchronous: it also runs from process.on('exit'), where async work never finishes. Only
+      // our own lock is removed: a launch that took it over (this one looked abandoned) keeps its.
+      return {
+        held: true,
+        release: () => {
+          try {
+            if (readFileSync(file, 'utf8') === content) unlinkSync(file);
+          } catch {
+            /* already gone */
+          }
+        },
+      };
     } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
+      if (errorCode(error) !== 'EEXIST') throw error;
     }
-    const owner = Number((await readFile(file, 'utf8').catch(() => '')).trim());
-    if (owner > 0 && owner !== pid && alive(owner)) return { held: false, owner };
+    const owner = parseLock(await readFile(file, 'utf8').catch(() => ''));
+    if (owner && owner.startedAt === undefined) {
+      const info = await stat(file).catch(() => undefined);
+      if (info) owner.startedAt = info.mtimeMs;
+    }
+    const mine = owner?.pid === pid;
+    const given = owner && takeOver && owner.pid === takeOver.pid && owner.startedAt === takeOver.startedAt;
+    if (owner && !mine && !given && alive(owner.pid)) {
+      /** @type {LockResult} */
+      const held = { held: false, owner: owner.pid };
+      if (owner.startedAt !== undefined) held.startedAt = owner.startedAt;
+      return held;
+    }
     await rm(file, { force: true });
   }
   return { held: false };
 }
 
-/** True unless something already listens on host:port (only EADDRINUSE counts: the server reports other errors itself). */
+/**
+ * True unless something already listens on host:port (only EADDRINUSE counts: the server reports other errors itself).
+ * @param {string | number} port
+ * @param {string} [host]
+ * @returns {Promise<boolean>}
+ */
 export function portFree(port, host = '127.0.0.1') {
   return new Promise((resolve) => {
     const server = net.createServer();
-    server.once('error', (error) => resolve(error?.code !== 'EADDRINUSE'));
+    server.once('error', (error) => resolve(errorCode(error) !== 'EADDRINUSE'));
     server.listen({ port: Number(port), host, exclusive: true }, () => server.close(() => resolve(true)));
   });
 }
 
-/** The bilingual message for a port held by something that is not board-ai. */
+/**
+ * The bilingual message for a port held by something that is not board-ai.
+ * @param {string | number} port
+ */
 export function portBusyMessage(port) {
   const next = Number(port) < 65535 ? Number(port) + 1 : Number(port) - 1;
   return (
@@ -207,21 +331,45 @@ export function portBusyMessage(port) {
 }
 
 /**
+ * The bilingual message for a launch that cannot take over a stuck board-ai: how to stop its
+ * process (ready to copy, per system) and where its lock is.
+ * @param {number | undefined} pid
+ * @param {string} url
+ * @param {string} lockFile
+ */
+export function stuckMessage(pid, url, lockFile) {
+  const id = pid ?? '<pid>';
+  return (
+    `Un autre board-ai (pid ${pid ?? '?'}) bloque ${url} sans y répondre. Arrêtez-le, puis relancez board-ai :\n` +
+    `Another board-ai (pid ${pid ?? '?'}) holds ${url} without answering. Stop it, then run board-ai again:\n` +
+    `  Windows (PowerShell) : Stop-Process -Id ${id} -Force\n` +
+    `  Windows (cmd)        : taskkill /PID ${id} /F\n` +
+    `  macOS / Linux        : kill ${id}\n` +
+    `Verrou / lock: ${lockFile} (à supprimer si aucun board-ai ne tourne / delete it if no board-ai is running)\n`
+  );
+}
+
+/**
  * Runs the launcher. deps: env (mutated: the server and the CLI read process.env), startServer
  * (imports server.js), runCli (board.mjs run), exec (execFile), fetch, out/err, platform, home,
  * onExit (registers the lock release), and for tests acquireLock / portFree.
  * Resolves the exit code; for start it resolves once the server is up (the server keeps running),
  * or at once when a board-ai already answers on the port (reused, not started twice).
+ * @param {string[]} argv
+ * @param {LaunchDeps} deps
+ * @returns {Promise<number>}
  */
 export async function launch(argv, deps) {
   const { env, out, err } = deps;
-  let args;
+  /** @type {LauncherArgs} */
+  let parsed;
   try {
-    args = parseLauncherArgs(argv);
+    parsed = parseLauncherArgs(argv);
   } catch (error) {
-    err(`${error.message}\n${LAUNCHER_USAGE}`);
+    err(`${errorMessage(error)}\n${LAUNCHER_USAGE}`);
     return 2;
   }
+  const args = parsed;
   if (args.command === 'help') {
     out(LAUNCHER_USAGE);
     return 0;
@@ -271,21 +419,38 @@ export async function launch(argv, deps) {
     return 1;
   }
   const lockFile = path.join(dir, `launcher-${port}.lock`);
-  const lock = await (deps.acquireLock ?? acquireLock)(lockFile);
+  const acquire = deps.acquireLock ?? acquireLock;
+  let lock = await acquire(lockFile, { port: Number(port) });
+  /** The pid of a live launch whose lock this one took over, if any. */
+  let tookOver;
   if (!lock.held) {
+    // A lock is valid while its process lives and either it started moments ago (its server is
+    // coming up) or its board answers. Otherwise it is abandoned: a board-ai that stopped listening
+    // but lingers (a half-done Ctrl+C), or a pid Windows reused for another program.
+    const owner = lock.owner;
+    const age = (deps.now ?? Date.now)() - (lock.startedAt ?? Number.NEGATIVE_INFINITY);
+    const young = age < LOCK_STARTUP_MS;
     // Another launch is starting the server right now: wait for it rather than start a second one.
-    if (await waitForBoard(url, wait)) return reuse();
+    if (young ? await waitForBoard(url, wait) : (await probeBoard(url, { fetch: deps.fetch })) === 'board') return reuse();
     err(
-      `Un autre lancement de board-ai (pid ${lock.owner ?? '?'}) n'a pas démarré le tableau sur ${url}. Supprimez ${lockFile} si aucun board-ai ne tourne.\n` +
-        `Another board-ai launch (pid ${lock.owner ?? '?'}) did not bring the board up on ${url}. Delete ${lockFile} if no board-ai is running.\n`,
+      `Attention : le verrou ${lockFile} du processus ${owner ?? '?'} est abandonné (aucun tableau ne répond sur ${url}) ; il est repris.\n` +
+        `Warning: taking over the abandoned lock ${lockFile} of process ${owner ?? '?'} (no board answers on ${url}).\n`,
     );
-    return 1;
+    tookOver = owner;
+    lock = await acquire(lockFile, { port: Number(port), takeOver: owner === undefined ? undefined : { pid: owner, startedAt: lock.startedAt } });
+    if (!lock.held) {
+      // Another launch took it over first: it is starting the server.
+      if (await waitForBoard(url, wait)) return reuse();
+      err(stuckMessage(lock.owner, url, lockFile));
+      return 1;
+    }
   }
   // Last check before the server binds: something may have taken the port since the probe.
   if (!(await (deps.portFree ?? portFree)(port))) {
     lock.release();
     if ((await probeBoard(url, { fetch: deps.fetch })) === 'board') return reuse();
-    err(portBusyMessage(port));
+    // The process whose lock was taken over still holds the port without serving the board.
+    err(tookOver === undefined ? portBusyMessage(port) : stuckMessage(tookOver, url, lockFile));
     return 1;
   }
   deps.onExit?.(lock.release);

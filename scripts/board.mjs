@@ -18,6 +18,49 @@ import { claudeSettingsPaths, desktopConfigPath, runClaude, setup } from './lib/
 import { windowsTask } from './lib/windows-task.mjs';
 import { listTemplates, loadTemplate } from './lib/templates.mjs';
 import { EXPORT_FORMATS, exportUrl, fetchExport, importPatch } from './lib/transfer.mjs';
+import { errorCause, errorCode, errorMessage, isObject } from './lib/errors.mjs';
+
+// Types: this file stays plain JavaScript, run by node alone; its JSDoc types are what TypeScript
+// checks it against (tsconfig.scripts.json) and what the tests that import it see.
+/** @import { BoardSchema, Env, FetchLike } from './lib/types.d.mts' */
+/** @typedef {import('./lib/types.d.mts').ToolCallResult} ToolCallResult */
+/** @typedef {import('./lib/types.d.mts').McpClient} McpClient */
+/** @typedef {(args: string[], cwd: string) => Promise<string>} Git */
+/** @typedef {Record<string, string | true>} Flags */
+/** @typedef {{ path: string, state: string, staged: boolean }} FileChange */
+/** @typedef {{ branch: string, oid?: string, upstream?: string, ahead: number, behind: number, files: FileChange[] }} GitStatus */
+/** @typedef {{ hash: string, subject?: string, author?: string, date?: string }} GitCommit */
+/** @typedef {GitStatus & { name: string, top: string, commits: GitCommit[] }} GitSnapshot */
+/** @typedef {{ id: string, title: string, span?: number, tone?: string, source?: string, content: { type: string, [key: string]: unknown } }} CardInput */
+/**
+ * What run takes besides argv: every side channel can be replaced (tests, the npx launcher).
+ * @typedef {object} RunOptions
+ * @property {FetchLike} [fetch]
+ * @property {(text: string) => void} [stdout]
+ * @property {(text: string) => void} [stderr]
+ * @property {() => Promise<string>} [stdin]
+ * @property {Env} [env]
+ * @property {string} [cwd]
+ * @property {Git} [git]
+ * @property {McpClient} [client]
+ * @property {number} [timeoutMs]
+ * @property {string} [node]
+ * @property {string} [cli]
+ * @property {string} [npx] hooks, setup and claude-hook: the npx a hook calls when the CLI runs from npm's npx cache.
+ * @property {(file: string) => boolean} [exists] hook check and setup --check: replaces existsSync.
+ * @property {(args: string[]) => Promise<{ code: number, stdout: string, stderr: string, missing: boolean }>} [claude] setup: replaces the claude CLI runner.
+ * @property {string} [desktopFile] setup: replaces the Claude Desktop config path.
+ * @property {(args: string[]) => Promise<{ code: number, stdout: string, stderr: string, missing?: boolean }>} [schtasks] setup --windows: replaces the schtasks.exe runner.
+ * @property {string} [platform] setup --windows: replaces process.platform.
+ * @property {string[]} [claudeSettingsFiles] setup --check: the Claude Code settings files searched for an outdated claude-hook entry.
+ * @property {NodeJS.ReadableStream} [stdinStream] mcp-bridge: the stream read line by line instead of process.stdin.
+ * @property {() => Date} [now]
+ * @property {string} [templatesDir]
+ * @property {BoardSchema | null} [schema] restore-backup: the board schema used before any write (null: server validation only).
+ * @property {number} [hookTimeoutMs]
+ * @property {string} [hookStateDir] claude-hook: where the Task tools' list of each session is kept (default: a folder in the OS temp dir).
+ */
+/** @typedef {RunOptions & Required<Pick<RunOptions, 'fetch' | 'stdout' | 'stderr' | 'stdin' | 'env' | 'cwd' | 'git'>>} IO */
 
 /** The revision this client speaks; the server answers with the one it settled on. */
 export const PROTOCOL_VERSION = '2025-11-25';
@@ -76,19 +119,29 @@ export, backup and restore-backup only cover the default workspace.`;
 
 /** An error whose message is meant for the user as is; code is the process exit code. */
 export class CliError extends Error {
+  /**
+   * @param {string} message
+   * @param {number} [code]
+   */
   constructor(message, code = 1) {
     super(message);
     this.code = code;
   }
 }
 
+/** @param {Env} [env] */
 export function baseUrl(env = process.env) {
   // An empty variable (as a hook environment may carry) counts as unset.
   return (env.BOARD_PUBLIC_URL || `http://127.0.0.1:${env.PORT || 3333}`).replace(/\/$/, '');
 }
 
-/** Messages carried by an SSE-framed response: each event's data lines joined, parsed as JSON. */
+/**
+ * Messages carried by an SSE-framed response: each event's data lines joined, parsed as JSON.
+ * @param {string} text
+ * @returns {unknown[]}
+ */
 export function parseSse(text) {
+  /** @type {unknown[]} */
   const messages = [];
   for (const event of text.split(/\r?\n\r?\n/)) {
     const data = event
@@ -104,16 +157,26 @@ export function parseSse(text) {
 /**
  * A minimal MCP client: initialize once, then tools/call. Handles both response framings the
  * Streamable HTTP transport allows (a JSON body or an SSE stream).
+ * @param {{ url: string, fetch?: FetchLike, timeoutMs?: number, endpoint?: string, handshake?: boolean }} options
+ * @returns {McpClient}
  */
 export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000, endpoint = '/api/mcp', handshake = true }) {
+  /** @type {string | undefined} */
   let session;
   // Without the handshake (one-shot callers such as claude-hook: the endpoint serves each request
   // statelessly), every tools/call is a single POST that names the protocol revision itself.
+  /** @type {string | undefined} */
   let protocol = handshake ? undefined : PROTOCOL_VERSION;
   let nextId = 1;
+  /** @type {Promise<void> | undefined} */
   let ready;
 
+  /**
+   * @param {{ jsonrpc: '2.0', id?: number, method: string, params?: Record<string, unknown> }} message
+   * @returns {Promise<unknown>} the reply's result (undefined for a notification)
+   */
   async function post(message) {
+    /** @type {Record<string, string>} */
     const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
     if (session) headers['mcp-session-id'] = session;
     if (protocol) headers['mcp-protocol-version'] = protocol;
@@ -121,21 +184,28 @@ export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000
     try {
       response = await fetch(`${url}${endpoint}`, { method: 'POST', headers, body: JSON.stringify(message), signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
-      throw new CliError(`Cannot reach the board server at ${url} (${error.cause?.code ?? error.cause?.errors?.[0]?.code ?? error.message}). Is it running?`, 3);
+      // fetch puts the system error in cause; a failed happy-eyeballs connect, in cause.errors.
+      const cause = errorCause(error);
+      const first = isObject(cause) && Array.isArray(cause.errors) ? cause.errors[0] : undefined;
+      throw new CliError(`Cannot reach the board server at ${url} (${errorCode(cause) ?? errorCode(first) ?? errorMessage(error)}). Is it running?`, 3);
     }
     session = response.headers.get('mcp-session-id') ?? session;
     const type = response.headers.get('content-type') ?? '';
     const text = await response.text();
     if (message.id === undefined) return undefined; // a notification has no reply
+    /** @type {unknown[]} */
     let messages;
     try {
       messages = type.includes('text/event-stream') ? parseSse(text) : [JSON.parse(text)];
     } catch {
       throw new CliError(`The board server answered HTTP ${response.status}: ${text.slice(0, 200)}`);
     }
-    const reply = messages.flat().find((m) => m && m.id === message.id);
-    if (reply?.error) throw new CliError(`MCP error ${reply.error.code}: ${reply.error.message}`);
-    if (!reply) throw new CliError(`The board server answered HTTP ${response.status} without a reply to ${message.method}.`);
+    const reply = messages.flat().find((m) => isObject(m) && m.id === message.id);
+    if (isObject(reply) && reply.error) {
+      const { code, message: detail } = isObject(reply.error) ? reply.error : {};
+      throw new CliError(`MCP error ${code}: ${detail}`);
+    }
+    if (!isObject(reply)) throw new CliError(`The board server answered HTTP ${response.status} without a reply to ${message.method}.`);
     return reply.result;
   }
 
@@ -146,27 +216,44 @@ export function createClient({ url, fetch = globalThis.fetch, timeoutMs = 10_000
       method: 'initialize',
       params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'board-cli', version: '1.0.0' } },
     });
-    protocol = result.protocolVersion;
+    const version = isObject(result) ? result.protocolVersion : undefined;
+    protocol = typeof version === 'string' ? version : undefined;
     await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
   }
 
   return {
-    /** Calls a tool; a tool error (isError) becomes a CliError carrying the server's text. */
+    /**
+     * Calls a tool; a tool error (isError) becomes a CliError carrying the server's text.
+     * @param {string} name
+     * @param {Record<string, unknown>} args
+     * @returns {Promise<ToolCallResult>}
+     */
     async callTool(name, args) {
       if (handshake) {
         ready ??= initialize();
         await ready;
       }
-      const result = await post({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } });
-      const text = (result.content ?? [])
-        .filter((c) => c.type === 'text')
-        .map((c) => c.text)
+      const reply = await post({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } });
+      /** @type {Record<PropertyKey, unknown>} */
+      const result = isObject(reply) ? reply : {};
+      /** @type {unknown[]} */
+      const content = Array.isArray(result.content) ? result.content : [];
+      const text = content
+        .filter((c) => isObject(c) && c.type === 'text')
+        .map((c) => (isObject(c) ? c.text : undefined))
         .join('\n');
       if (result.isError) throw new CliError(text || `${name} failed.`);
-      return { text, structured: result.structuredContent };
+      return { text, structured: isObject(result.structuredContent) ? result.structuredContent : undefined };
     },
   };
 }
+
+/**
+ * The encodings import-csv reads.
+ * @param {string} value
+ * @returns {value is BufferEncoding}
+ */
+const isEncoding = (value) => ['utf8', 'utf-8', 'latin1', 'utf16le'].includes(value);
 
 /** Positional arguments and flags; flags in VALUED take the next argument (or --flag=value). */
 const VALUED = new Set(['keep', 'board', 'dir', 'content-json', 'cards', 'expected-version', 'out', 'format', 'card', 'key', 'delimiter', 'decimal', 'encoding', 'url', 'ws']);
@@ -174,6 +261,8 @@ const VALUED = new Set(['keep', 'board', 'dir', 'content-json', 'cards', 'expect
 /**
  * The MCP endpoint of a workspace (--ws or BOARD_WS): /api/mcp/<ws>, or /api/mcp for the default
  * one. Workspaces are declared by the user in workspaces.json; the CLI only picks one.
+ * @param {Flags} flags
+ * @param {Env} env
  */
 export function mcpEndpoint(flags, env) {
   const ws = typeof flags.ws === 'string' ? flags.ws : env.BOARD_WS || undefined;
@@ -185,6 +274,9 @@ export function mcpEndpoint(flags, env) {
  * export, backup and restore-backup only cover the default workspace: there is no workspace export
  * route, and the backup copies BOARD_DATA_DIR. Silently ignoring --ws would hand back another
  * workspace's board or an incomplete backup, so it is refused.
+ * @param {string} name
+ * @param {Flags} flags
+ * @param {Env} env
  */
 function defaultWorkspaceOnly(name, flags, env) {
   const ws = typeof flags.ws === 'string' ? flags.ws : env.BOARD_WS || undefined;
@@ -194,11 +286,17 @@ function defaultWorkspaceOnly(name, flags, env) {
   }
 }
 
+/**
+ * @param {string[]} argv
+ * @returns {{ positional: string[], flags: Flags }}
+ */
 export function parseArgs(argv) {
+  /** @type {string[]} */
   const positional = [];
+  /** @type {Flags} */
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
+    const arg = argv[i] ?? '';
     if (arg === '-o') {
       const value = argv[++i];
       if (value === undefined) throw new CliError('-o needs a value.', 2);
@@ -209,7 +307,7 @@ export function parseArgs(argv) {
       positional.push(arg);
       continue;
     }
-    const [name, inline] = arg.slice(2).split(/=(.*)/s);
+    const [name = '', inline] = arg.slice(2).split(/=(.*)/s);
     if (VALUED.has(name)) {
       const value = inline ?? argv[++i];
       if (value === undefined) throw new CliError(`--${name} needs a value.`, 2);
@@ -223,28 +321,44 @@ export function parseArgs(argv) {
   return { positional, flags };
 }
 
+/**
+ * @param {string} text
+ * @param {string} what
+ * @returns {unknown}
+ */
 function json(text, what) {
   try {
     return JSON.parse(text);
   } catch (error) {
-    throw new CliError(`${what} is not valid JSON: ${error.message}`, 2);
+    throw new CliError(`${what} is not valid JSON: ${errorMessage(error)}`, 2);
   }
 }
 
+/**
+ * @param {unknown} value
+ * @param {string} flag
+ */
 function int(value, flag) {
   const n = Number(value);
   if (!Number.isInteger(n) || n < 0) throw new CliError(`--${flag} must be a whole number (got "${value}").`, 2);
   return n;
 }
 
-/** field=text sets a string, field:=json a JSON value; envelope fields go to the card, the rest to its content. */
+/**
+ * field=text sets a string, field:=json a JSON value; envelope fields go to the card, the rest to its content.
+ * @param {string[]} items
+ * @returns {{ patch: Record<string, unknown>, content: Record<string, unknown> }}
+ */
 export function parseAssignments(items) {
+  /** @type {Record<string, unknown>} */
   const patch = {};
+  /** @type {Record<string, unknown>} */
   const content = {};
   for (const item of items) {
     const match = /^([A-Za-z][A-Za-z0-9]*)(:?=)(.*)$/s.exec(item);
     if (!match) throw new CliError(`Expected field=text or field:=json, got "${item}".`, 2);
-    const [, key, op, raw] = match;
+    // All three groups always take part in a match.
+    const [, key = '', op = '', raw = ''] = match;
     let value = op === ':=' ? json(raw, `The value of ${key}`) : raw;
     if (op === '=' && NUMERIC.has(key)) value = Number.isFinite(Number(raw)) && raw.trim() !== '' ? Number(raw) : raw;
     if (ENVELOPE.has(key)) patch[key] = value;
@@ -253,29 +367,46 @@ export function parseAssignments(items) {
   return { patch, content };
 }
 
+/**
+ * @param {string[]} positional
+ * @param {number} count
+ * @param {string} usage
+ */
 function need(positional, count, usage) {
   if (positional.length < count) throw new CliError(`Usage: board ${usage}`, 2);
 }
 
+/** @param {Flags} flags */
 function versionOpt(flags) {
   return flags['expected-version'] === undefined ? {} : { expectedVersion: int(flags['expected-version'], 'expected-version') };
 }
 
+/**
+ * @param {string} source
+ * @param {IO} io
+ * @returns {Promise<string>}
+ */
 async function readInput(source, io) {
   if (source === '-') return io.stdin();
   try {
     return await readFile(path.resolve(io.cwd, source), 'utf8');
   } catch (error) {
-    throw new CliError(`Cannot read ${source}: ${error.code ?? error.message}`, 2);
+    throw new CliError(`Cannot read ${source}: ${errorCode(error) ?? errorMessage(error)}`, 2);
   }
 }
 
 /** First line of a tool result; the rest is compact JSON shown only by get. */
-const headline = (text) => text.split('\n')[0];
+/** @param {string} text */
+const headline = (text) => text.split('\n', 1)[0] ?? text;
 
 // ---------- git ----------
 
-/** Runs git with fixed arguments and no shell: nothing from the command line reaches a shell. */
+/**
+ * Runs git with fixed arguments and no shell: nothing from the command line reaches a shell.
+ * @param {string[]} args
+ * @param {string} cwd
+ * @returns {Promise<string>}
+ */
 export function runGit(args, cwd) {
   return new Promise((resolve, reject) => {
     execFile('git', args, { cwd, windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
@@ -285,14 +416,26 @@ export function runGit(args, cwd) {
   });
 }
 
-const STATE = { M: 'Modifié', T: 'Modifié', A: 'Ajouté', D: 'Supprimé', R: 'Renommé', C: 'Copié' };
+const STATE = new Map([
+  ['M', 'Modifié'],
+  ['T', 'Modifié'],
+  ['A', 'Ajouté'],
+  ['D', 'Supprimé'],
+  ['R', 'Renommé'],
+  ['C', 'Copié'],
+]);
 
-/** Parses `git status --porcelain=v2 --branch -z`, the format git keeps stable for scripts. */
+/**
+ * Parses `git status --porcelain=v2 --branch -z`, the format git keeps stable for scripts.
+ * @param {string} out
+ * @returns {GitStatus}
+ */
 export function parseStatus(out) {
+  /** @type {GitStatus} */
   const status = { branch: '', upstream: undefined, ahead: 0, behind: 0, files: [] };
   const tokens = out.split('\0');
   for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
+    const t = tokens[i] ?? '';
     if (t.startsWith('# branch.head ')) status.branch = t.slice(14);
     else if (t.startsWith('# branch.oid ')) status.oid = t.slice(13);
     else if (t.startsWith('# branch.upstream ')) status.upstream = t.slice(18);
@@ -302,11 +445,13 @@ export function parseStatus(out) {
       status.behind = Number(behind ?? 0);
     } else if (t.startsWith('1 ') || t.startsWith('2 ')) {
       const fields = t.split(' ');
-      const xy = fields[1];
+      // XY: the staged (index) and unstaged (work tree) states, "." when unchanged.
+      const xy = fields[1] ?? '..';
       const file = fields.slice(t.startsWith('1 ') ? 8 : 9).join(' ');
       if (t.startsWith('2 ')) i++; // the original path of a rename follows in its own token
-      const code = xy[0] !== '.' ? xy[0] : xy[1];
-      status.files.push({ path: file, state: STATE[code] ?? 'Modifié', staged: xy[0] !== '.' });
+      const staged = xy.charAt(0) !== '.';
+      const code = staged ? xy.charAt(0) : xy.charAt(1);
+      status.files.push({ path: file, state: STATE.get(code) ?? 'Modifié', staged });
     } else if (t.startsWith('u ')) {
       status.files.push({ path: t.split(' ').slice(10).join(' '), state: 'Conflit', staged: false });
     } else if (t.startsWith('? ')) {
@@ -316,6 +461,11 @@ export function parseStatus(out) {
   return status;
 }
 
+/**
+ * @param {string} dir
+ * @param {Git} [git]
+ * @returns {Promise<GitSnapshot>}
+ */
 export async function gitSnapshot(dir, git = runGit) {
   const top = (await git(['rev-parse', '--show-toplevel'], dir)).trim();
   const status = parseStatus(await git(['status', '--porcelain=v2', '--branch', '-z'], top));
@@ -325,23 +475,35 @@ export async function gitSnapshot(dir, git = runGit) {
     .split('\n')
     .filter(Boolean)
     .map((line) => {
-      const [hash, subject, author, date] = line.split('\x1f');
+      const [hash = '', subject, author, date] = line.split('\x1f');
       return { hash, subject, author, date };
     });
   return { name: path.basename(top), top, ...status, commits };
 }
 
-const FILE_STATUS = { Conflit: 'error', 'Non suivi': 'info' };
+const FILE_STATUS = new Map([
+  ['Conflit', 'error'],
+  ['Non suivi', 'info'],
+]);
 const MAX_FILES = 200;
 const SOURCE = 'git (hook board-ai)';
 
-/** The three cards a repository board shows. Card text is French, like the rest of the page. */
+/**
+ * The three cards a repository board shows. Card text is French, like the rest of the page.
+ * @param {GitSnapshot} snap
+ * @returns {[
+ *   CardInput & { content: { type: 'kpi', value: string, caption: string, status: string } },
+ *   CardInput & { tone: string, content: { type: 'status', items: { label: string, status: string, detail?: string }[] } },
+ *   CardInput & { content: { type: 'table', columns: unknown[], rows: Record<string, string>[] } },
+ * ]}
+ */
 export function gitCards(snap) {
   const detached = snap.branch === '(detached)';
   const branch = detached ? `détachée (${(snap.oid ?? '').slice(0, 7)})` : snap.branch;
   const conflicts = snap.files.some((f) => f.state === 'Conflit');
   const shown = snap.files.length > MAX_FILES ? snap.files.slice(0, MAX_FILES - 1) : snap.files;
-  const items = shown.map((f) => ({ label: f.path.slice(0, 200), status: FILE_STATUS[f.state] ?? 'warning', detail: f.staged ? `${f.state} (indexé)` : f.state }));
+  /** @type {{ label: string, status: string, detail?: string }[]} */
+  const items = shown.map((f) => ({ label: f.path.slice(0, 200), status: FILE_STATUS.get(f.state) ?? 'warning', detail: f.staged ? `${f.state} (indexé)` : f.state }));
   if (shown.length < snap.files.length) items.push({ label: `… et ${snap.files.length - shown.length} autres fichiers`, status: 'info' });
   return [
     {
@@ -385,11 +547,15 @@ export function gitCards(snap) {
 
 // ---------- hooks ----------
 
+/** @param {unknown} s */
 const sh = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+/** @param {string} p */
 const slash = (p) => p.split(path.sep).join('/');
 // A line break in a comment would end it, and sh would run the rest as a command.
+/** @param {unknown} s */
 const oneLine = (s) => String(s).replace(/[\r\n]+/g, ' ');
 
+/** @param {{ board: string, top: string, node?: string, cli?: string, env?: Env, npx?: string }} options */
 export function hookBlock({ board, top, node = process.execPath, cli = fileURLToPath(import.meta.url), env = process.env, npx }) {
   // Absolute node path: GUI git clients often run hooks without the user's PATH. Run through npx,
   // the CLI sits in npm's cache, which npm may clear: the hook then calls npx with the release URL.
@@ -402,6 +568,10 @@ export function hookBlock({ board, top, node = process.execPath, cli = fileURLTo
   ].join('\n');
 }
 
+/**
+ * @param {string} text
+ * @returns {string | null} the text without the board block, null when it holds no whole block
+ */
 function stripBlock(text) {
   const start = text.indexOf(MARK_START);
   const end = text.indexOf(MARK_END, start);
@@ -412,15 +582,23 @@ function stripBlock(text) {
   return text.slice(0, start) + text.slice(after);
 }
 
+/**
+ * @param {string} file
+ * @returns {Promise<string | null>}
+ */
 async function readOptional(file) {
   try {
     return await readFile(file, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') return null;
+    if (errorCode(error) === 'ENOENT') return null;
     throw error;
   }
 }
 
+/**
+ * @param {string} root
+ * @param {string} target
+ */
 const within = (root, target) => {
   const rel = path.relative(root, target);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -429,6 +607,9 @@ const within = (root, target) => {
 /**
  * Finds the hooks folder, refusing one inside the work tree unless allowed: a core.hooksPath
  * like .githooks is usually committed, and our block holds this machine's absolute paths.
+ * @param {string} dir
+ * @param {Git} git
+ * @param {boolean} allowWorktree
  */
 async function hooksDir(dir, git, allowWorktree) {
   const top = (await git(['rev-parse', '--show-toplevel'], dir)).trim();
@@ -441,12 +622,15 @@ async function hooksDir(dir, git, allowWorktree) {
   return { top, hooks };
 }
 
-/** A symbolic link is never written through: it may point at a tracked or shared file. */
+/**
+ * A symbolic link is never written through: it may point at a tracked or shared file.
+ * @param {string} file
+ */
 async function isLink(file) {
   try {
     return (await lstat(file)).isSymbolicLink();
   } catch (error) {
-    if (error.code === 'ENOENT') return false;
+    if (errorCode(error) === 'ENOENT') return false;
     throw error;
   }
 }
@@ -455,12 +639,16 @@ async function isLink(file) {
  * Installs the board block in each hook. A hook of ours is updated; a foreign shell hook gets the
  * block inserted after its shebang (so a final `exit` in it cannot skip ours, and ours never
  * exits); any other hook is left untouched and reported.
+ * @param {{ dir: string, board: string, git?: Git, node?: string, cli?: string, env?: Env, npx?: string, allowWorktree?: boolean }} options
+ * @returns {Promise<{ top: string, hooks: string, report: string[], refused: string[] }>}
  */
 export async function installHooks({ dir, board, git = runGit, node, cli, env, npx, allowWorktree = false }) {
   if (!BOARD_ID.test(board)) throw new CliError(`Invalid board "${oneLine(board)}": use 1-64 lowercase letters, digits, "-" or "_", starting with a letter or digit.`, 2);
   const { top, hooks } = await hooksDir(dir, git, allowWorktree);
   const block = hookBlock({ board, top, node, cli, env, npx });
+  /** @type {string[]} */
   const report = [];
+  /** @type {string[]} */
   const refused = [];
   for (const name of HOOKS) {
     const file = path.join(hooks, name);
@@ -475,6 +663,11 @@ export async function installHooks({ dir, board, git = runGit, node, cli, env, n
       report.push(`${name}: installed`);
     } else if (existing.includes(MARK_START)) {
       const stripped = stripBlock(existing);
+      if (stripped === null) {
+        // The end marker was removed by hand: where our block ends is unknown, so nothing is rewritten.
+        refused.push(`${name}: left untouched, its board-ai block has no "${MARK_END}" line; fix or remove the block by hand, then run board hook install again.`);
+        continue;
+      }
       const [shebang, ...rest] = stripped.split('\n');
       next = [shebang, block, ...rest].join('\n');
       report.push(`${name}: updated`);
@@ -492,9 +685,14 @@ export async function installHooks({ dir, board, git = runGit, node, cli, env, n
   return { top, hooks, report, refused };
 }
 
-/** Removes the board block; a hook that held nothing else is deleted. */
+/**
+ * Removes the board block; a hook that held nothing else is deleted.
+ * @param {{ dir: string, git?: Git, allowWorktree?: boolean }} options
+ * @returns {Promise<{ hooks: string, report: string[] }>}
+ */
 export async function uninstallHooks({ dir, git = runGit, allowWorktree = false }) {
   const { hooks } = await hooksDir(dir, git, allowWorktree);
+  /** @type {string[]} */
   const report = [];
   for (const name of HOOKS) {
     const file = path.join(hooks, name);
@@ -516,14 +714,19 @@ export async function uninstallHooks({ dir, git = runGit, allowWorktree = false 
 /**
  * Reports, for each hook holding our block, whether the command it runs can still start: the node
  * binary and the CLI file must exist (an npx command has nothing of ours to check).
+ * @param {{ dir: string, git?: Git, allowWorktree?: boolean, exists?: (file: string) => boolean }} options
+ * @returns {Promise<{ hooks: string, report: string[], broken: string[] }>}
  */
 export async function checkHooks({ dir, git = runGit, allowWorktree = false, exists }) {
   const { hooks } = await hooksDir(dir, git, allowWorktree);
+  /** @type {string[]} */
   const report = [];
+  /** @type {string[]} */
   const broken = [];
   for (const name of HOOKS) {
     const text = await readOptional(path.join(hooks, name));
-    const start = text?.indexOf(MARK_START) ?? -1;
+    if (text === null) continue;
+    const start = text.indexOf(MARK_START);
     if (start < 0) continue;
     const line = text.slice(start).split('\n').find((l) => l.includes(' git-refresh '));
     const missing = line ? missingFiles(shellWords(line.trim()), exists) : [];
@@ -536,27 +739,38 @@ export async function checkHooks({ dir, git = runGit, allowWorktree = false, exi
 
 // ---------- commands ----------
 
+/**
+ * @param {{ positional: string[], flags: Flags }} parsed
+ * @param {IO} io
+ * @returns {Promise<number>}
+ */
 async function command({ positional, flags }, io) {
   const [name, ...args] = positional;
+  /**
+   * A positional argument after the command name; the need() check before it guarantees it is there.
+   * @param {number} i
+   */
+  const arg = (i) => args[i] ?? '';
   const client = () => io.client ?? createClient({ url: baseUrl(io.env), fetch: io.fetch, timeoutMs: io.timeoutMs, endpoint: mcpEndpoint(flags, io.env) });
+  /** @param {string} text */
   const out = (text) => io.stdout(`${text}\n`);
   switch (name) {
     case 'get': {
       need(args, 1, 'get <board> [--full] [--cards a,b]');
       const { text } = await client().callTool('board_get', {
-        board: args[0],
+        board: arg(0),
         mode: flags.full ? 'full' : 'summary',
         ...(typeof flags.cards === 'string' && { cards: flags.cards.split(',').filter(Boolean) }),
       });
-      const [first, ...rest] = text.split('\n');
+      const [first = '', ...rest] = text.split('\n');
       out(rest.length ? JSON.stringify(JSON.parse(rest.join('\n')), null, 2) : first);
       return 0;
     }
     case 'put': {
       need(args, 2, 'put <board> <cards.json|->');
-      const data = json(await readInput(args[1], io), args[1]);
-      const cards = Array.isArray(data) ? data : Array.isArray(data?.cards) ? data.cards : [data];
-      out(headline((await client().callTool('board_put_cards', { board: args[0], cards, ...versionOpt(flags) })).text));
+      const data = json(await readInput(arg(1), io), arg(1));
+      const cards = Array.isArray(data) ? data : isObject(data) && Array.isArray(data.cards) ? data.cards : [data];
+      out(headline((await client().callTool('board_put_cards', { board: arg(0), cards, ...versionOpt(flags) })).text));
       return 0;
     }
     case 'patch': {
@@ -564,29 +778,30 @@ async function command({ positional, flags }, io) {
       const { patch, content } = parseAssignments(args.slice(2));
       if (typeof flags['content-json'] === 'string') {
         const extra = json(flags['content-json'], '--content-json');
-        if (!extra || typeof extra !== 'object' || Array.isArray(extra)) throw new CliError('--content-json must be a JSON object.', 2);
+        if (!isObject(extra) || Array.isArray(extra)) throw new CliError('--content-json must be a JSON object.', 2);
         Object.assign(content, extra);
       }
       if (Object.keys(content).length) patch.content = content;
       if (!Object.keys(patch).length) throw new CliError('Nothing to change: give field=value pairs or --content-json.', 2);
-      out(headline((await client().callTool('board_patch_cards', { board: args[0], patches: [{ card: args[1], ...patch }], ...versionOpt(flags) })).text));
+      out(headline((await client().callTool('board_patch_cards', { board: arg(0), patches: [{ card: arg(1), ...patch }], ...versionOpt(flags) })).text));
       return 0;
     }
     case 'append': {
       need(args, 4, 'append <board> <card> <path> <json> [--keep N]');
-      const parsed = json(args[3], 'The values');
-      const op = { op: 'append', path: args[2], values: Array.isArray(parsed) ? parsed : [parsed] };
+      const parsed = json(arg(3), 'The values');
+      /** @type {{ op: 'append', path: string, values: unknown[], keep?: number }} */
+      const op = { op: 'append', path: arg(2), values: Array.isArray(parsed) ? parsed : [parsed] };
       if (flags.keep !== undefined) op.keep = int(flags.keep, 'keep');
-      out(headline((await client().callTool('board_patch_cards', { board: args[0], patches: [{ card: args[1], ops: [op] }], ...versionOpt(flags) })).text));
+      out(headline((await client().callTool('board_patch_cards', { board: arg(0), patches: [{ card: arg(1), ops: [op] }], ...versionOpt(flags) })).text));
       return 0;
     }
     case 'apply': {
       need(args, 2, 'apply <board> <board.json|-> [--prune]');
-      const data = json(await readInput(args[1], io), args[1]);
+      const data = json(await readInput(arg(1), io), arg(1));
       const input = Array.isArray(data) ? { cards: data } : data;
-      if (!input || typeof input !== 'object' || !Array.isArray(input.cards)) throw new CliError(`${args[1]} must hold {"cards": [...]} (and optional settings) or an array of cards.`, 2);
+      if (!isObject(input) || !Array.isArray(input.cards)) throw new CliError(`${arg(1)} must hold {"cards": [...]} (and optional settings) or an array of cards.`, 2);
       const { board: _ignored, ...rest } = input;
-      out(headline((await client().callTool('board_apply', { ...rest, board: args[0], prune: Boolean(flags.prune), ...(flags.prune && { confirm: true }), ...versionOpt(flags) })).text));
+      out(headline((await client().callTool('board_apply', { ...rest, board: arg(0), prune: Boolean(flags.prune), ...(flags.prune && { confirm: true }), ...versionOpt(flags) })).text));
       return 0;
     }
     case 'git-refresh': {
@@ -652,7 +867,6 @@ async function command({ positional, flags }, io) {
         node: io.node ?? process.execPath,
         cli: io.cli ?? fileURLToPath(import.meta.url),
         env: io.env,
-        npx: io.npx,
         exists: io.exists,
         claude: io.claude ?? ((claudeArgs) => runClaude(claudeArgs)),
         ping: () => client().callTool('board_list', {}),
@@ -681,7 +895,7 @@ async function command({ positional, flags }, io) {
       need(args, 1, 'restore-backup <folder> [--force] [--with-sources]');
       defaultWorkspaceOnly(name, flags, io.env);
       const report = await restoreBackup({
-        dir: path.resolve(io.cwd, args[0]),
+        dir: path.resolve(io.cwd, arg(0)),
         force: flags.force === true,
         withSources: flags['with-sources'] === true,
         client: client(),
@@ -697,17 +911,17 @@ async function command({ positional, flags }, io) {
     }
     case 'new': {
       need(args, 2, 'new <template> <board>');
-      if (!BOARD_ID.test(args[1])) throw new CliError(`Invalid board "${oneLine(args[1])}": use 1-64 lowercase letters, digits, "-" or "_", starting with a letter or digit.`, 2);
+      if (!BOARD_ID.test(arg(1))) throw new CliError(`Invalid board "${oneLine(arg(1))}": use 1-64 lowercase letters, digits, "-" or "_", starting with a letter or digit.`, 2);
       let input;
       try {
-        input = await loadTemplate(args[0], io.templatesDir);
+        input = await loadTemplate(arg(0), io.templatesDir);
       } catch (error) {
-        throw new CliError(error.message, 2);
+        throw new CliError(errorMessage(error), 2);
       }
       try {
-        out(headline((await client().callTool('board_apply', { ...input, board: args[1], expectedVersion: 0 })).text));
+        out(headline((await client().callTool('board_apply', { ...input, board: arg(1), expectedVersion: 0 })).text));
       } catch (error) {
-        if (error instanceof CliError && /you expected 0/.test(error.message)) throw new CliError(`Board "${args[1]}" already exists: "board new" never overwrites a board. Choose another id.`);
+        if (error instanceof CliError && /you expected 0/.test(error.message)) throw new CliError(`Board "${arg(1)}" already exists: "board new" never overwrites a board. Choose another id.`);
         throw error;
       }
       return 0;
@@ -717,26 +931,26 @@ async function command({ positional, flags }, io) {
       defaultWorkspaceOnly(name, flags, io.env);
       const format = typeof flags.format === 'string' ? flags.format : 'md';
       if (!EXPORT_FORMATS.includes(format)) throw new CliError(`--format must be one of ${EXPORT_FORMATS.join(', ')} (got "${format}").`, 2);
-      if (!BOARD_ID.test(args[0])) throw new CliError(`Invalid board "${oneLine(args[0])}".`, 2);
+      if (!BOARD_ID.test(arg(0))) throw new CliError(`Invalid board "${oneLine(arg(0))}".`, 2);
       let body;
       try {
-        body = await fetchExport({ url: exportUrl(baseUrl(io.env), args[0], { format, card: typeof flags.card === 'string' ? flags.card : undefined }), fetch: io.fetch, timeoutMs: io.timeoutMs });
+        body = await fetchExport({ url: exportUrl(baseUrl(io.env), arg(0), { format, card: typeof flags.card === 'string' ? flags.card : undefined }), fetch: io.fetch, timeoutMs: io.timeoutMs });
       } catch (error) {
-        throw new CliError(error.message, error.unreachable ? 3 : 1);
+        throw new CliError(errorMessage(error), isObject(error) && error.unreachable ? 3 : 1);
       }
       if (typeof flags.out === 'string') {
         const file = path.resolve(io.cwd, flags.out);
         await mkdir(path.dirname(file), { recursive: true });
         await writeFile(file, body);
-        out(`Exported "${args[0]}" (${format}) to ${file}`);
+        out(`Exported "${arg(0)}" (${format}) to ${file}`);
       } else io.stdout(body.toString('utf8'));
       return 0;
     }
     case 'import-csv': {
       need(args, 3, 'import-csv <board> <card> <file.csv|-> [--key <column>] [--delimiter ,] [--decimal .] [--encoding utf8]');
-      const [board, card, source] = args;
+      const [board = '', card = '', source = ''] = args;
       const encoding = typeof flags.encoding === 'string' ? flags.encoding : 'utf8';
-      if (!['utf8', 'utf-8', 'latin1', 'utf16le'].includes(encoding)) throw new CliError('--encoding must be utf8, latin1 or utf16le.', 2);
+      if (!isEncoding(encoding)) throw new CliError('--encoding must be utf8, latin1 or utf16le.', 2);
       const decimal = typeof flags.decimal === 'string' ? flags.decimal : '.';
       if (decimal !== '.' && decimal !== ',') throw new CliError('--decimal must be "." or ",".', 2);
       let text;
@@ -745,23 +959,28 @@ async function command({ positional, flags }, io) {
         try {
           text = (await readFile(path.resolve(io.cwd, source))).toString(encoding);
         } catch (error) {
-          throw new CliError(`Cannot read ${source}: ${error.code ?? error.message}`, 2);
+          throw new CliError(`Cannot read ${source}: ${errorCode(error) ?? errorMessage(error)}`, 2);
         }
       }
       const c = client();
       const got = await c.callTool('board_get', { board, cards: [card] });
+      /** @type {unknown} */
       let type;
       try {
-        type = JSON.parse(got.text.split('\n').slice(1).join('\n')).details?.find((d) => d.id === card)?.content?.type;
+        /** @type {unknown} */
+        const data = JSON.parse(got.text.split('\n').slice(1).join('\n'));
+        const details = isObject(data) && Array.isArray(data.details) ? data.details : [];
+        const detail = details.find((d) => isObject(d) && d.id === card);
+        type = isObject(detail) && isObject(detail.content) ? detail.content.type : undefined;
       } catch {
         type = undefined;
       }
-      if (!type) throw new CliError(`Card "${card}" is not on board "${board}": create it first (a table or chart card).`);
+      if (!type || typeof type !== 'string') throw new CliError(`Card "${card}" is not on board "${board}": create it first (a table or chart card).`);
       let result;
       try {
         result = importPatch({ card, text, type, key: typeof flags.key === 'string' ? flags.key : undefined, delimiter: typeof flags.delimiter === 'string' ? flags.delimiter : ',', decimal });
       } catch (error) {
-        throw new CliError(error.message, 2);
+        throw new CliError(errorMessage(error), 2);
       }
       if (!result.count && result.patch.ops) throw new CliError('The file holds no rows to import.', 2);
       const { text: reply } = await c.callTool('board_patch_cards', { board, patches: [result.patch], ...versionOpt(flags) });
@@ -772,23 +991,27 @@ async function command({ positional, flags }, io) {
       const board = typeof flags.board === 'string' ? flags.board : HOOK_BOARD;
       if (!BOARD_ID.test(board)) throw new CliError(`Invalid board "${oneLine(board)}".`, 2);
       if (flags['print-config']) {
-        const prefix = cliPrefix({ node: io.node ?? process.execPath, cli: io.cli ?? fileURLToPath(import.meta.url), env: io.env, npx: io.npx });
-        out(JSON.stringify(hookSettings({ prefix, board }), null, 2));
+        const node = io.node ?? process.execPath;
+        const cli = io.cli ?? fileURLToPath(import.meta.url);
+        const prefix = cliPrefix({ node, cli, env: io.env, npx: io.npx });
+        out(JSON.stringify(hookSettings({ node, cli, prefix, board }), null, 2));
         return 0;
       }
       // A hook must never slow down or fail Claude: bounded in time, and every error is swallowed.
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
       let timer;
       try {
         // One POST per event: no MCP handshake (see createClient).
         const hookClient = io.client ?? createClient({ url: baseUrl(io.env), fetch: io.fetch, timeoutMs: io.timeoutMs, endpoint: mcpEndpoint(flags, io.env), handshake: false });
         const work = (async () => claudeHook({ raw: await io.stdin(), board, client: hookClient, now: io.now?.() ?? new Date(), ...(io.hookStateDir && { stateDir: io.hookStateDir }) }))();
+        /** @type {Promise<never>} */
         const limit = new Promise((_resolve, reject) => {
           timer = setTimeout(() => reject(new Error(`gave up after ${io.hookTimeoutMs ?? HOOK_TIMEOUT_MS} ms`)), io.hookTimeoutMs ?? HOOK_TIMEOUT_MS);
         });
         const done = await Promise.race([work, limit]);
         if (flags.verbose) io.stderr(`board claude-hook: ${done}\n`);
       } catch (error) {
-        io.stderr(`board claude-hook: ${error.message}\n`);
+        io.stderr(`board claude-hook: ${errorMessage(error)}\n`);
       } finally {
         clearTimeout(timer);
       }
@@ -803,7 +1026,9 @@ async function command({ positional, flags }, io) {
   }
 }
 
+/** @returns {Promise<string>} */
 async function readStdin() {
+  /** @type {Buffer[]} */
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   return Buffer.concat(chunks).toString('utf8');
@@ -812,8 +1037,12 @@ async function readStdin() {
 /**
  * Runs one command and returns the exit code. Every side channel is injectable (fetch, git,
  * streams), so tests drive the real route handler without a server or a terminal.
+ * @param {string[]} argv
+ * @param {RunOptions} [overrides]
+ * @returns {Promise<number>}
  */
 export async function run(argv, overrides = {}) {
+  /** @type {IO} */
   const io = {
     fetch: globalThis.fetch,
     stdout: (text) => process.stdout.write(text),
@@ -833,8 +1062,10 @@ export async function run(argv, overrides = {}) {
 }
 
 function isMain() {
+  const script = process.argv[1];
+  if (!script) return false;
   try {
-    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+    return realpathSync(script) === realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }

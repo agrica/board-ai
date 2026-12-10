@@ -11,6 +11,14 @@ if (!existsSync('.next/standalone/server.js')) {
   console.error('No .next/standalone build found: run "pnpm build" first.');
   process.exit(1);
 }
+// Turbopack imports a package left external (serverExternalPackages, or Next's own default list)
+// under a hashed alias, "<name>-<16 hex>", linked from .next/node_modules. npm pack drops those
+// symlinks, so the installed package fails at the first import (0.1.3: every /api/mcp request).
+// Bundle the package instead (see next.config.ts); scripts/smoke-package.mjs tests the packed result.
+if (existsSync('.next/standalone/.next/node_modules')) {
+  console.error('The build has external packages (.next/standalone/.next/node_modules), which npm pack would drop: bundle them instead (next.config.ts).');
+  process.exit(1);
+}
 
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
@@ -43,8 +51,11 @@ const nodeMin = project.engines?.node ?? 'a current LTS';
  * node_modules except bundled dependencies, and the standalone server needs its traced
  * node_modules as they are: every top-level package is declared and bundled, at the version
  * found on disk, so installing the package downloads nothing else.
+ * @param {string} dir
+ * @returns {Promise<Record<string, string>>}
  */
 async function bundled(dir) {
+  /** @type {Record<string, string>} */
   const deps = {};
   if (!existsSync(dir)) return deps;
   for (const entry of await readdir(dir, { withFileTypes: true })) {

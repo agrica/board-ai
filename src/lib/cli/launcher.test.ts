@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 type Async = (...args: unknown[]) => Promise<unknown>;
 type Sync = (...args: unknown[]) => unknown;
+import type { LaunchDeps } from '../../../scripts/lib/launcher.mjs';
 import {
   acquireLock,
   dataEnv,
@@ -16,7 +17,9 @@ import {
   pidAlive,
   portBusyMessage,
   portFree,
+  parseLock,
   probeBoard,
+  stuckMessage,
   userDataDir,
   waitForBoard,
   waitForServer,
@@ -96,11 +99,11 @@ function deps(overrides: Record<string, unknown> = {}) {
     startServer: vi.fn<Async>(async () => {
       up = true;
     }),
-    acquireLock: vi.fn<Async>().mockResolvedValue({ held: true, release: vi.fn<() => void>() }),
-    portFree: vi.fn<Async>().mockResolvedValue(true),
+    acquireLock: vi.fn<NonNullable<LaunchDeps['acquireLock']>>().mockResolvedValue({ held: true, release: vi.fn<() => void>() }),
+    portFree: vi.fn<NonNullable<LaunchDeps['portFree']>>().mockResolvedValue(true),
     onExit: vi.fn<Sync>(),
     sleep: async () => {},
-    runCli: vi.fn<Async>().mockResolvedValue(3),
+    runCli: vi.fn<LaunchDeps['runCli']>().mockResolvedValue(3),
     platform: 'linux',
     home: '/home/u',
     nodeVersion: '26.0.0',
@@ -203,13 +206,13 @@ describe('single instance', () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'board-lock-'));
     try {
       const file = path.join(dir, 'sub', 'launcher-1.lock');
-      const first = await acquireLock(file, { pid: 111, alive: () => true });
+      const first = await acquireLock(file, { pid: 111, port: 1, now: () => 1000, alive: () => true });
       expect(first.held).toBe(true);
-      expect(await readFile(file, 'utf8')).toBe('111');
-      expect(await acquireLock(file, { pid: 222, alive: () => true })).toEqual({ held: false, owner: 111 });
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ pid: 111, startedAt: 1000, port: 1 });
+      expect(await acquireLock(file, { pid: 222, alive: () => true })).toEqual({ held: false, owner: 111, startedAt: 1000 });
       const stale = await acquireLock(file, { pid: 333, alive: () => false });
       expect(stale.held).toBe(true);
-      expect(await readFile(file, 'utf8')).toBe('333');
+      expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ pid: 333 });
       if (stale.held) {
         stale.release();
         stale.release();
@@ -221,6 +224,40 @@ describe('single instance', () => {
       await rm(file);
       await writeFile(file, '555');
       expect((await acquireLock(file, { pid: 555, alive: () => true })).held).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads JSON and bare-pid locks', () => {
+    expect(parseLock('42')).toEqual({ pid: 42 });
+    expect(parseLock(' 42\n')).toEqual({ pid: 42 });
+    expect(parseLock('0')).toBeNull();
+    expect(parseLock('{"pid":7,"startedAt":5,"port":3333}')).toEqual({ pid: 7, startedAt: 5, port: 3333 });
+    expect(parseLock('{"pid":7,"startedAt":"x"}')).toEqual({ pid: 7 });
+    expect(parseLock('{"pid":-1}')).toBeNull();
+    expect(parseLock('[1]')).toBeNull();
+    expect(parseLock('garbage')).toBeNull();
+  });
+
+  it('dates a bare-pid lock by its file, takes over only the owner it was given, and releases only its own lock', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'board-lock-'));
+    try {
+      const file = path.join(dir, 'launcher-2.lock');
+      await writeFile(file, '777');
+      const legacy = await acquireLock(file, { pid: 1, alive: () => true });
+      expect(legacy).toMatchObject({ held: false, owner: 777, startedAt: expect.any(Number) });
+      const startedAt = legacy.held ? 0 : legacy.startedAt;
+      // Another owner than the one given: left alone.
+      expect((await acquireLock(file, { pid: 1, alive: () => true, takeOver: { pid: 778, startedAt } })).held).toBe(false);
+      expect((await acquireLock(file, { pid: 1, alive: () => true, takeOver: { pid: 777, startedAt: 1 } })).held).toBe(false);
+      const taken = await acquireLock(file, { pid: 1, now: () => 50, alive: () => true, takeOver: { pid: 777, startedAt } });
+      expect(taken.held).toBe(true);
+      // Taken over in turn by another launch: our release must not delete its lock.
+      const next = await acquireLock(file, { pid: 2, now: () => 60, alive: () => true, takeOver: { pid: 1, startedAt: 50 } });
+      expect(next.held).toBe(true);
+      if (taken.held) taken.release();
+      expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ pid: 2 });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -275,20 +312,23 @@ describe('launch: one board per port', () => {
     const release = vi.fn<() => void>();
     const { d } = deps({ acquireLock: vi.fn<Async>().mockResolvedValue({ held: true, release }) });
     expect(await launch(['--port', '4030', '--no-open'], d)).toBe(0);
-    expect(d.acquireLock).toHaveBeenCalledWith(path.join('/home/u', '.local', 'share', 'board-ai', 'launcher-4030.lock'));
+    expect(d.acquireLock).toHaveBeenCalledWith(path.join('/home/u', '.local', 'share', 'board-ai', 'launcher-4030.lock'), { port: 4030 });
     expect(d.onExit).toHaveBeenCalledWith(release);
     expect(d.startServer).toHaveBeenCalled();
   });
 
   it('waits for a concurrent launch instead of starting a second server', async () => {
     const fetch = vi.fn<Async>().mockRejectedValueOnce(refused()).mockRejectedValueOnce(refused()).mockResolvedValue(board);
-    const { d, out } = deps({ fetch, acquireLock: vi.fn<Async>().mockResolvedValue({ held: false, owner: 42 }) });
+    const { d, out } = deps({ fetch, acquireLock: vi.fn<Async>().mockResolvedValue({ held: false, owner: 42, startedAt: Date.now() }) });
     expect(await launch([], d)).toBe(0);
     expect(d.startServer).not.toHaveBeenCalled();
     expect(out.join('')).toContain('already running');
+    // Neither this lock nor the one a racing launch took over brings a board up: stop, saying how.
     const stuck = deps({ acquireLock: vi.fn<Async>().mockResolvedValue({ held: false, owner: 42 }), timeoutMs: 0 });
     expect(await launch([], stuck.d)).toBe(1);
     expect(stuck.err.join('')).toContain('pid 42');
+    expect(stuck.err.join('')).toContain('Stop-Process -Id 42');
+    expect(stuck.err.join('')).toContain('kill 42');
     expect(stuck.err.join('')).toContain('launcher-3333.lock');
     const unknown = deps({ acquireLock: vi.fn<Async>().mockResolvedValue({ held: false }), timeoutMs: 0 });
     expect(await launch([], unknown.d)).toBe(1);
@@ -305,5 +345,80 @@ describe('launch: one board per port', () => {
     const taken = deps({ fetch: vi.fn<Async>().mockRejectedValueOnce(refused()).mockResolvedValue(notBoard), portFree: vi.fn<Async>().mockResolvedValue(false) });
     expect(await launch([], taken.d)).toBe(1);
     expect(taken.err.join('')).toContain('Port 3333');
+  });
+});
+
+/** A temporary BOARD_HOME and the path of its port-3333 start lock. */
+async function withHome(run: (home: string, lockFile: string) => Promise<void>) {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'board-home-'));
+  try {
+    await run(home, path.join(home, 'launcher-3333.lock'));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+describe('launch: abandoned start locks', () => {
+  // A live process other than this one: the test runner's parent.
+  const livePid = process.ppid;
+
+  it('takes over the lock of a live process whose board never answers, after the wait, and starts the server', async () => {
+    await withHome(async (home, lockFile) => {
+      await writeFile(lockFile, JSON.stringify({ pid: livePid, startedAt: Date.now(), port: 3333 }));
+      const sleep = vi.fn<(ms: number) => Promise<void>>(async () => {});
+      const { d, err } = deps({ env: { BOARD_HOME: home }, acquireLock: undefined, timeoutMs: 0, sleep });
+      expect(await launch(['--no-open'], d)).toBe(0);
+      expect(d.startServer).toHaveBeenCalledTimes(1);
+      expect(err.join('')).toContain(`process ${livePid}`);
+      expect(JSON.parse(await readFile(lockFile, 'utf8'))).toMatchObject({ pid: process.pid, port: 3333 });
+      // The release registered for the server removes the lock.
+      const release = (d.onExit.mock.calls[0] as [() => void])[0];
+      release();
+      await expect(readFile(lockFile, 'utf8')).rejects.toThrow(/ENOENT/);
+    });
+  });
+
+  it('takes over an old lock at once when its port does not answer (no wait)', async () => {
+    await withHome(async (home, lockFile) => {
+      await writeFile(lockFile, JSON.stringify({ pid: livePid, startedAt: Date.now() - 10 * 60_000, port: 3333 }));
+      const sleep = vi.fn<(ms: number) => Promise<void>>(async () => {});
+      const { d } = deps({ env: { BOARD_HOME: home }, acquireLock: undefined, sleep });
+      expect(await launch(['--no-open'], d)).toBe(0);
+      expect(sleep).not.toHaveBeenCalled();
+      expect(d.startServer).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('reuses the board of a live lock holder once it answers, without a second start', async () => {
+    await withHome(async (home, lockFile) => {
+      const lock = JSON.stringify({ pid: livePid, startedAt: Date.now(), port: 3333 });
+      await writeFile(lockFile, lock);
+      const fetch = vi.fn<Async>().mockRejectedValueOnce(refused()).mockRejectedValueOnce(refused()).mockResolvedValue(board);
+      const { d, out } = deps({ env: { BOARD_HOME: home }, acquireLock: undefined, fetch });
+      expect(await launch(['--no-open'], d)).toBe(0);
+      expect(d.startServer).not.toHaveBeenCalled();
+      expect(out.join('')).toContain('already running');
+      expect(await readFile(lockFile, 'utf8')).toBe(lock);
+    });
+  });
+
+  it('says how to stop a lock holder that keeps the port without serving the board', async () => {
+    const release = vi.fn<() => void>();
+    const acquire = vi.fn<Async>().mockResolvedValueOnce({ held: false, owner: 4242 }).mockResolvedValue({ held: true, release });
+    const { d, err } = deps({ acquireLock: acquire, portFree: vi.fn<Async>().mockResolvedValue(false) });
+    expect(await launch([], d)).toBe(1);
+    expect(acquire).toHaveBeenLastCalledWith(expect.stringContaining('launcher-3333.lock'), { port: 3333, takeOver: { pid: 4242, startedAt: undefined } });
+    expect(release).toHaveBeenCalled();
+    expect(err.join('')).toContain('Stop-Process -Id 4242');
+    expect(d.startServer).not.toHaveBeenCalled();
+  });
+
+  it('writes the stop commands for every system', () => {
+    const text = stuckMessage(9, 'http://127.0.0.1:1/', '/d/launcher-1.lock');
+    expect(text).toContain('Stop-Process -Id 9 -Force');
+    expect(text).toContain('taskkill /PID 9 /F');
+    expect(text).toContain('kill 9');
+    expect(text).toContain('/d/launcher-1.lock');
+    expect(stuckMessage(undefined, 'u', 'f')).toContain('Stop-Process -Id <pid>');
   });
 });

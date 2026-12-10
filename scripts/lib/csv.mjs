@@ -6,11 +6,31 @@
 
 export class CsvError extends Error {}
 
-/** Splits CSV text into rows of raw strings. A BOM is dropped; empty lines add no row. */
+/** @typedef {string | number | null} Cell */
+/** @typedef {Record<string, Cell>} CsvRow */
+/**
+ * @typedef {object} CsvShape
+ * @property {string} [delimiter]
+ * @property {boolean} [header] default true
+ * @property {string[]} [columns]
+ * @property {'.' | ','} [decimal]
+ * @property {string} [groupBy]
+ * @property {string[]} [sum]
+ * @property {number} [last]
+ */
+
+/**
+ * Splits CSV text into rows of raw strings. A BOM is dropped; empty lines add no row.
+ * @param {string} text
+ * @param {string} [delimiter]
+ * @returns {string[][]}
+ */
 export function parseCsv(text, delimiter = ',') {
   if (delimiter.length !== 1 || delimiter === '"' || delimiter === '\n' || delimiter === '\r') throw new CsvError(`invalid delimiter "${delimiter}"`);
   const input = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  /** @type {string[][]} */
   const rows = [];
+  /** @type {string[]} */
   let row = [];
   let field = '';
   let quoted = false;
@@ -62,6 +82,9 @@ export function parseCsv(text, delimiter = ',') {
  * A cell as a number when it reads as one with the given decimal separator ("1 234,5" with ","),
  * null when empty, otherwise the trimmed text. Thousands separators are spaces (\s covers the
  * no-break ones spreadsheets write) or, with a "," decimal, dots before three digits.
+ * @param {string} raw
+ * @param {string} [decimal]
+ * @returns {Cell}
  */
 export function toCell(raw, decimal = '.') {
   const text = raw.trim();
@@ -75,6 +98,9 @@ export function toCell(raw, decimal = '.') {
 /**
  * Parses and shapes CSV text into records keyed by column name.
  * shape: { delimiter, header (default true), columns, decimal ('.' or ','), groupBy, sum, last }
+ * @param {string} text
+ * @param {CsvShape} [shape]
+ * @returns {{ columns: string[], rows: CsvRow[] }}
  */
 export function readCsv(text, shape = {}) {
   const raw = parseCsv(text, shape.delimiter ?? ',');
@@ -84,7 +110,8 @@ export function readCsv(text, shape = {}) {
   // about 120k rows, and import-csv has no size cap.
   let width = 0;
   for (const r of raw) if (r.length > width) width = r.length;
-  const names = header ? raw[0].map((h, i) => h.trim() || `col${i + 1}`) : Array.from({ length: width }, (_, i) => `col${i + 1}`);
+  const first = raw[0];
+  const names = header && first ? first.map((h, i) => h.trim() || `col${i + 1}`) : Array.from({ length: width }, (_, i) => `col${i + 1}`);
   const dup = names.find((n, i) => names.indexOf(n) !== i);
   if (dup) throw new CsvError(`duplicate column "${dup}"`);
   const wanted = shape.columns ?? names;
@@ -97,6 +124,7 @@ export function readCsv(text, shape = {}) {
   if (shape.groupBy) {
     const key = shape.groupBy;
     const sums = new Set(shape.sum ?? []);
+    /** @type {Map<string, CsvRow>} */
     const groups = new Map();
     for (const row of rows) {
       for (const name of sums) {
@@ -111,7 +139,12 @@ export function readCsv(text, shape = {}) {
       }
       for (const name of names) {
         if (!sums.has(name)) current[name] = row[name] ?? null;
-        else if (typeof row[name] === 'number') current[name] = (current[name] ?? 0) + row[name];
+        else {
+          // Every row was checked above: a summed column holds numbers or null.
+          const add = row[name];
+          const sum = current[name];
+          if (typeof add === 'number') current[name] = (typeof sum === 'number' ? sum : 0) + add;
+        }
       }
     }
     rows = [...groups.values()];

@@ -2,11 +2,17 @@ import type { NextConfig } from 'next';
 
 const EXPORT_CSS = ['./node_modules/@astryxdesign/core/src/reset.css', './node_modules/@astryxdesign/core/dist/astryx.css', './node_modules/@astryxdesign/theme-neutral/dist/theme.css'];
 
+// sharp and its platform binaries (@img/sharp-<os>-<cpu>, @img/sharp-libvips-*): see images below.
+const SHARP = ['./node_modules/sharp/**', './node_modules/@img/**'];
+
 const nextConfig: NextConfig = {
   // Self-contained server bundle (.next/standalone) for the release archive.
   output: 'standalone',
-  // The MCP SDK reads the skills folder from disk at runtime: keep it a plain Node dependency.
-  serverExternalPackages: ['@modelcontextprotocol/server'],
+  // No serverExternalPackages: every server dependency is bundled. An external package makes Turbopack
+  // import it under a hashed alias resolved through .next/node_modules symlinks, which npm pack drops
+  // from the published package (0.1.3: every /api/mcp request failed with ERR_MODULE_NOT_FOUND).
+  // The MCP SDK reads the skills folder from SKILLS_DIR (process.cwd()), which bundling does not change.
+  // scripts/package-release.mjs and scripts/smoke-package.mjs fail the release if one comes back.
   // The HTML export (and the LAN mirror, which renders the same page) reads the Astryx stylesheets
   // from node_modules at runtime to inline them: see src/lib/board/export-css.ts.
   outputFileTracingIncludes: {
@@ -16,7 +22,11 @@ const nextConfig: NextConfig = {
   },
   // Local board data, reports and tooling folders never ship in a build. scripts/package-release.mjs
   // deletes the same folders from the release: change both lists together.
-  outputFileTracingExcludes: { '*': ['./data/**', './coverage/**', './.tmp/**', './graft/**', './.claude/**'] },
+  outputFileTracingExcludes: { '*': ['./data/**', './coverage/**', './.tmp/**', './graft/**', './.claude/**', ...SHARP] },
+  // The board renders no next/image, so the image optimizer (the only user of sharp) stays off and
+  // sharp is not traced: its native binary would be the build machine's (linux-x64 on CI) only,
+  // dead weight on Windows and macOS.
+  images: { unoptimized: true },
   devIndicators: false,
   async headers() {
     return [

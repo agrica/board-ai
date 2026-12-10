@@ -3,24 +3,36 @@
  * card through board_patch_cards, so the server validates them like any write).
  */
 import { readCsv } from './csv.mjs';
+import { errorCause, errorCode, errorMessage } from './errors.mjs';
+
+/** @typedef {(url: string, init: RequestInit) => Promise<Response>} FetchLike */
 
 export const EXPORT_FORMATS = ['md', 'csv', 'html'];
 /** The server takes at most this many values per op. */
 const OP_VALUES = 2000;
 
+/**
+ * @param {string} base
+ * @param {string} id
+ * @param {{ format?: string, card?: string }} [options]
+ */
 export function exportUrl(base, id, { format = 'md', card } = {}) {
   const query = new URLSearchParams({ format });
   if (card) query.set('card', card);
   return `${base}/api/boards/${encodeURIComponent(id)}/export?${query}`;
 }
 
-/** Downloads an export; an HTTP error carries the server's message when it sent one. */
+/**
+ * Downloads an export; an HTTP error carries the server's message when it sent one.
+ * @param {{ url: string, fetch: FetchLike, timeoutMs?: number }} options
+ * @returns {Promise<Buffer>}
+ */
 export async function fetchExport({ url, fetch, timeoutMs = 30_000 }) {
   let response;
   try {
     response = await fetch(url, { method: 'GET', headers: { accept: '*/*' }, signal: AbortSignal.timeout(timeoutMs) });
   } catch (error) {
-    throw Object.assign(new Error(`Cannot reach the board server (${error.cause?.code ?? error.message}). Is it running?`), { unreachable: true });
+    throw Object.assign(new Error(`Cannot reach the board server (${errorCode(errorCause(error)) ?? errorMessage(error)}). Is it running?`), { unreachable: true });
   }
   const body = Buffer.from(await response.arrayBuffer());
   if (!response.ok) {
@@ -36,7 +48,10 @@ export async function fetchExport({ url, fetch, timeoutMs = 30_000 }) {
   return body;
 }
 
-/** The content array a card type takes CSV rows into. */
+/**
+ * The content array a card type takes CSV rows into.
+ * @param {string} type
+ */
 export function rowsPath(type) {
   if (type === 'table') return 'rows';
   if (type === 'chart') return 'data';
