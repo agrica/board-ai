@@ -1,10 +1,10 @@
 name: Dependabot auto-merge
 
-# Every Dependabot PR, majors included, is queued for auto-merge on purpose. What keeps a
-# bad update out of main is not this workflow but the repo settings:
+# Patch and minor Dependabot updates are queued for auto-merge; majors (an API change) wait for
+# a human. What keeps a bad update out of main is not this workflow but the repo settings:
 # - "Allow auto-merge" lets the PR wait for its checks instead of merging now;
-# - branch protection on main requires the "CI OK" check with "Require branches to be up
-#   to date before merging" (strict), so each update is tested on top of the latest main;
+# - the "main" ruleset requires the "CI OK" and "Dependency review" checks, up to date with main
+#   (strict), so each update is tested on top of the latest main;
 # - "Allow GitHub Actions to create and approve pull requests" only matters when reviews
 #   are required; the approval below is best-effort for that reason.
 on: pull_request
@@ -21,7 +21,10 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       - name: Enable auto-merge, then approve
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}

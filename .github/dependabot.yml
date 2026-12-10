@@ -5,7 +5,10 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+      prefix-development: deps-dev
     # A few days' delay lets a compromised or broken release be pulled before it reaches main.
     cooldown:
       default-days: 3
@@ -27,4 +30,7 @@ updates:
     groups:
       actions:
         patterns: ['*']
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
     labels: [dependencies, github-actions]

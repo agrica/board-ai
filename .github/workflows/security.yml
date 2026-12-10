@@ -1,13 +1,17 @@
 name: Security
 
 # CVE checks on the dependencies:
+# - dependency-review on PRs: the gate. Refuses a PR that adds or upgrades to a version with a known
+#   advisory of moderate severity or worse; a required check of the main ruleset, so a vulnerable
+#   update is never auto-merged;
 # - pnpm audit against the GitHub advisory database, on every push to main, every PR and daily,
 #   so a CVE published for a dependency already on main shows up without waiting for a change;
-# - dependency-review on PRs: refuses a PR that adds or upgrades to a vulnerable version.
+# - trivy: the inventory. Scans the lockfile, the repository (misconfigurations, secrets) and
+#   reports to the Security tab without failing the run.
 # Dependabot security updates (enabled in the repo settings) open the fixing PRs, which then
 # auto-merge once "CI OK" is green (dependabot-automerge.yml).
-# Not a required check on purpose: a CVE with no fixed version yet would otherwise block every
-# merge, including unrelated ones.
+# pnpm audit and trivy are not required checks on purpose: a CVE with no fixed version yet would
+# otherwise block every merge, including unrelated ones.
 on:
   push:
     branches: [main]
@@ -48,5 +52,32 @@ jobs:
     steps:
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
-          fail-on-severity: high
+          fail-on-severity: moderate
           comment-summary-in-pr: on-failure
+
+  trivy:
+    name: Trivy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Pinned to a commit: trivy-action's tags were force-pushed to malicious commits in March 2026.
+      - name: Scan the repository (lockfile, configuration, secrets)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          format: sarif
+          output: trivy-fs.sarif
+          severity: CRITICAL,HIGH,MEDIUM
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: always()
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
