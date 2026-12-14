@@ -32,8 +32,8 @@
     "safari >= 17.4"
   ],
   "dependencies": {
-    "@astryxdesign/core": "0.7.22",
-    "@astryxdesign/theme-neutral": "0.7.22",
+    "@astryxdesign/core": "0.7.23",
+    "@astryxdesign/theme-neutral": "0.7.23",
     "@modelcontextprotocol/server": "2.5.0",
     "@stylexjs/stylex": "0.19.2",
     "katex": "0.19.1",
@@ -45,12 +45,12 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@astryxdesign/cli": "0.7.22",
+    "@astryxdesign/cli": "0.7.23",
     "@axe-core/playwright": "4.14.1",
     "@modelcontextprotocol/client": "2.5.0",
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@testing-library/react": "16.3.3",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitest/coverage-v8": "5.1.2",
