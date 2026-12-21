@@ -32,12 +32,12 @@
     "safari >= 17.4"
   ],
   "dependencies": {
-    "@astryxdesign/core": "0.7.23",
-    "@astryxdesign/theme-neutral": "0.7.23",
-    "@modelcontextprotocol/server": "2.5.0",
+    "@astryxdesign/core": "0.7.29",
+    "@astryxdesign/theme-neutral": "0.7.29",
+    "@modelcontextprotocol/server": "2.6.0",
     "@stylexjs/stylex": "0.19.2",
     "katex": "0.19.1",
-    "next": "16.5.1",
+    "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "recharts": "^3.11.3",
@@ -45,18 +45,18 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@astryxdesign/cli": "0.7.23",
+    "@astryxdesign/cli": "0.7.29",
     "@axe-core/playwright": "4.14.1",
-    "@modelcontextprotocol/client": "2.5.0",
-    "@playwright/test": "1.66.0",
+    "@modelcontextprotocol/client": "2.6.0",
+    "@playwright/test": "1.66.1",
     "@testing-library/react": "16.3.3",
     "@types/node": "^26.6.12",
-    "@types/react": "19.3.3",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitest/coverage-v8": "5.1.2",
     "happy-dom": "21.0.4",
-    "oxlint": "1.97.0",
-    "typescript": "7.0.2",
+    "oxlint": "1.98.0",
+    "typescript": "7.1.2",
     "vitest": "5.1.2"
   },
   "packageManager": "pnpm@12.6.0"
